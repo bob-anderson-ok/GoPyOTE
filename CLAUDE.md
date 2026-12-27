@@ -26,6 +26,7 @@ The application is a multi-file structure with these key components:
 - **plot_widget.go**: Custom `LightCurvePlot` Fyne widget for interactive plot rendering with gonum/plot
 - **logging.go**: Action log file creation and timestamped logging
 - **vizier.go**: VizieR .dat file export, zip packaging, NA spreadsheet import
+- **json_report.go**, **json_report_dialog.go**: JSON report for IOTA Hub and its dialog
 - **types.go**: Shared data types (`OccultationParameters`, `EllipseParams`, etc.)
 - **lightcurve/**: Package for light curve extraction, path computation, edge detection, image loading
 
@@ -66,6 +67,7 @@ When a CSV file is opened, a `-RESULTS` folder is created in `appDir` (e.g., ope
 - `searchRange.png` — observation path search range preview
 - `peakNCCvsPathOffset.png` — peak NCC vs path offset plot
 - `baselineNoiseHistogram.png` — baseline noise histogram
+- `IOTA-HUB-REPORT.json` — JSON report for IOTA Hub
 - VizieR `.dat` file copies
 
 ## Key Dependencies
