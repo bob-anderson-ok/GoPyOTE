@@ -98,7 +98,7 @@ func hubDraftReady(draft *iotahub.Observation) bool {
 func hubDraftText(draft *iotahub.Observation) string {
 	var lines []string
 	if hubDraftReady(draft) {
-		lines = append(lines, "The observation is on IOTA Hub as a draft, and it is ready to submit. A submission cannot be undone.")
+		lines = append(lines, "The observation is on IOTA Hub as a draft, and it is ready to submit.")
 	} else {
 		lines = append(lines, "The observation is on IOTA Hub as a draft. It needs attention before it can be submitted: "+
 			"correct the report and upload it again, or finish the draft on IOTA Hub.")
