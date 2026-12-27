@@ -148,33 +148,45 @@ func showJSONReportDialog(w fyne.Window, prefs fyne.Preferences, fill *sodisPreF
 	scroll := container.NewVScroll(content)
 
 	var dlg dialog.Dialog
-	saveBtn := widget.NewButton("Save", func() {
+	save := func() (savePath string, ok bool) {
 		report, problems := buildJSONReport(form, fill)
 		if problems != nil {
 			dialog.ShowInformation("The report is not complete", "- "+strings.Join(problems, "\n- "), w)
-			return
+			return "", false
 		}
 		data, err := encodeJSONReport(report)
 		if err != nil {
 			dialog.ShowError(fmt.Errorf("error making the IOTA Hub report: %w", err), w)
-			return
+			return "", false
 		}
-		savePath := filepath.Join(resultsFolder, jsonReportFileName)
+		savePath = filepath.Join(resultsFolder, jsonReportFileName)
 		if err := os.WriteFile(savePath, data, 0644); err != nil {
 			dialog.ShowError(fmt.Errorf("error writing the IOTA Hub report: %w", err), w)
-			return
+			return "", false
 		}
 		prefs.SetString(prefJSONReportDevice, form.timeDevice)
 		prefs.SetString(prefJSONReportStation, strings.TrimSpace(form.station))
 		logAction(fmt.Sprintf("IOTA Hub report saved: %s", savePath))
 		onSave()
-		dlg.Hide()
-		dialog.ShowInformation("IOTA Hub report saved", savePath, w)
+		return savePath, true
+	}
+	saveBtn := widget.NewButton("Save", func() {
+		if savePath, ok := save(); ok {
+			dlg.Hide()
+			dialog.ShowInformation("IOTA Hub report saved", savePath, w)
+		}
 	})
-	saveBtn.Importance = widget.HighImportance
+	uploadBtn := widget.NewButton("Save and upload", func() {
+		if _, ok := save(); ok {
+			dlg.Hide()
+			showHubUpload(w, prefs, resultsFolder, fill.lcData.SourceFilePath)
+		}
+	})
+	uploadBtn.Importance = widget.HighImportance
+	keyBtn := widget.NewButton("API key", func() { showHubKeyDialog(w, prefs, nil) })
 	cancelBtn := widget.NewButton("Cancel", func() { dlg.Hide() })
 
-	buttons := container.NewHBox(layout.NewSpacer(), cancelBtn, saveBtn)
+	buttons := container.NewHBox(keyBtn, layout.NewSpacer(), cancelBtn, saveBtn, uploadBtn)
 	dlg = dialog.NewCustomWithoutButtons("IOTA Hub report", container.NewBorder(nil, buttons, nil, nil, scroll), w)
 	dlg.Resize(fyne.NewSize(800, 650))
 	dlg.Show()

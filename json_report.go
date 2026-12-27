@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -284,10 +285,13 @@ func prefillJSONReport(fill *sodisPreFill) jsonReportForm {
 	return f
 }
 
+var titleDate = regexp.MustCompile(`\s+\d{4}[ -](?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*|\d{2})[ -]\d{1,2}\s*$`)
+
 // splitAsteroidTitle splits "(2731) Cucula" into its number and name. An unnumbered
-// asteroid, "(-) 2019 XY5", has an empty number.
+// asteroid, "(-) 2019 XY5", has an empty number. A date some titles end with, as in
+// "(428) Monachia 2024 Jan 02", is not part of the name.
 func splitAsteroidTitle(title string) (number, name string) {
-	title = strings.TrimSpace(title)
+	title = strings.TrimSpace(titleDate.ReplaceAllString(title, ""))
 	if rest, ok := strings.CutPrefix(title, "("); ok {
 		if number, name, ok = strings.Cut(rest, ")"); ok {
 			number = strings.TrimSpace(number)

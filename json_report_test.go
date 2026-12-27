@@ -219,7 +219,9 @@ func TestJSONReportProblems(t *testing.T) {
 
 func TestSplitNames(t *testing.T) {
 	for title, want := range map[string][2]string{
-		"(2731) Cucula": {"2731", "Cucula"}, "(-) 2019 XY5": {"", "2019 XY5"}, "Cucula": {"", "Cucula"}, "": {"", ""},
+		"(2731) Cucula": {"2731", "Cucula"}, "(-) 2019 XY5": {"", "2019 XY5"},
+		"(428) Monachia 2024 Jan 02": {"428", "Monachia"}, "(428) Monachia 2024-01-02": {"428", "Monachia"},
+		"Cucula": {"", "Cucula"}, "": {"", ""},
 	} {
 		if number, name := splitAsteroidTitle(title); number != want[0] || name != want[1] {
 			t.Errorf("%q: %q, %q", title, number, name)

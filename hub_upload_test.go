@@ -1,0 +1,193 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
+	iotahub "github.com/skycarl/iota-hub-go"
+)
+
+// fakeHub records what an upload does. draft is the answer to GetObservation.
+type fakeHub struct {
+	draft    *iotahub.Observation
+	getErr   error
+	created  []iotahub.File
+	options  iotahub.SubmitOptions
+	replaced []string
+}
+
+func (h *fakeHub) SubmitFiles(_ context.Context, files []iotahub.File, options iotahub.SubmitOptions) (*iotahub.SubmitResult, error) {
+	h.created, h.options = files, options
+	return &iotahub.SubmitResult{Observation: &iotahub.Observation{ObservationID: "new"}}, nil
+}
+
+func (h *fakeHub) GetObservation(context.Context, string) (*iotahub.Observation, error) {
+	return h.draft, h.getErr
+}
+
+func (h *fakeHub) ReplaceFile(_ context.Context, id string, file iotahub.File) (*iotahub.Observation, error) {
+	h.replaced = append(h.replaced, id+"/"+file.Slot)
+	return nil, nil
+}
+
+func (h *fakeHub) WaitForChecks(_ context.Context, id string, _ time.Duration, _ iotahub.Progress) (*iotahub.Observation, error) {
+	return &iotahub.Observation{ObservationID: id}, nil
+}
+
+func TestHubUpload(t *testing.T) {
+	folder := t.TempDir()
+	if err := os.WriteFile(filepath.Join(folder, "curve.log"), []byte("log"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	files := hubUploadFiles(folder, filepath.Join("obs", "curve.csv"))
+	if len(files) != 3 || files[2].Slot != iotahub.SlotLog || files[2].Name != "curve_log.txt" {
+		t.Fatalf("files = %+v", files)
+	}
+	quiet := func(string) {}
+	ctx := context.Background()
+
+	for name, c := range map[string]struct {
+		draftID string
+		hub     *fakeHub
+	}{
+		"first upload":  {"", &fakeHub{}},
+		"deleted draft": {"old", &fakeHub{getErr: &iotahub.Error{Status: 404}}},
+	} {
+		draft, err := uploadToHub(ctx, c.hub, c.draftID, files, quiet)
+		if err != nil || draft.ObservationID != "new" || len(c.hub.created) != 3 {
+			t.Errorf("%s: draft %+v, error %v", name, draft, err)
+		}
+		if !c.hub.options.NoSubmit {
+			t.Errorf("%s: an upload must not submit", name)
+		}
+	}
+
+	again := &fakeHub{draft: &iotahub.Observation{SubmissionStatus: "draft"}}
+	draft, err := uploadToHub(ctx, again, "old", files, quiet)
+	if err != nil || draft.ObservationID != "old" || again.created != nil ||
+		strings.Join(again.replaced, " ") != "old/report old/lightcurve old/log" {
+		t.Errorf("second upload: draft %+v, replaced %v, error %v", draft, again.replaced, err)
+	}
+
+	submitted := &fakeHub{draft: &iotahub.Observation{SubmissionStatus: "submitted"}}
+	if _, err := uploadToHub(ctx, submitted, "old", files, quiet); err == nil || submitted.replaced != nil {
+		t.Errorf("an upload changed a submitted observation (error %v)", err)
+	}
+}
+
+func TestHubDraftText(t *testing.T) {
+	text := hubDraftText(&iotahub.Observation{
+		Readiness: &iotahub.Readiness{State: "needs_attention", MissingRequired: []string{"log"}},
+		Checks: &iotahub.Checks{Findings: []iotahub.Finding{
+			{Message: "Wrong date.", HowToFix: "Correct it."},
+			{Message: "Settled.", Dismissal: &iotahub.Dismissal{}},
+		}, Skipped: []iotahub.SkippedCheck{{Name: "Times match the log"}, {Name: "File names"}}},
+		SubmissionStatus: "draft",
+		OWC:              &iotahub.OWC{Resolution: &iotahub.OWCResolution{Reason: "No event found."}},
+	})
+	for _, want := range []string{"Not linked to an Occult Watcher event. No event found. It", "did not run: Times match the log, File names."} {
+		if !strings.Contains(text, want) {
+			t.Errorf("%q is missing from %s", want, text)
+		}
+	}
+	if !strings.Contains(text, "Missing file: log") || !strings.Contains(text, "Wrong date. Correct it.") || strings.Contains(text, "Settled.") {
+		t.Errorf("text = %s", text)
+	}
+}
+
+// A key is remembered only once the Hub has accepted it, and Submit submits the draft.
+func TestHubKeyAndSubmit(t *testing.T) {
+	const goodKey = "iotahub_0123456789abcdef_secret"
+	submitted := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Header.Get("X-API-Key") != goodKey:
+			rw.WriteHeader(http.StatusUnauthorized)
+			_, _ = rw.Write([]byte(`{"code":"unknown_api_key","message":"Unknown key"}`))
+		case r.Method == http.MethodPost:
+			submitted <- r.URL.Path
+			_, _ = rw.Write([]byte(`{"observation_id":"obs1","submission_status":"submitted"}`))
+		default:
+			_, _ = rw.Write([]byte(`{"observations":[]}`))
+		}
+	}))
+	defer server.Close()
+	t.Setenv("IOTA_HUB_BASE_URL", server.URL)
+
+	app := test.NewApp()
+	defer app.Quit()
+	w := test.NewWindow(nil)
+	defer w.Close()
+	w.Resize(windowSizeForTest)
+	prefs := app.Preferences()
+
+	saved := make(chan bool, 1)
+	showHubKeyDialog(w, prefs, func() { saved <- true })
+	overlay := w.Canvas().Overlays().Top()
+	entry := findEntry(t, overlay)
+	save := findButton(t, overlay, "Save")
+
+	entry.SetText("iotahub_0123456789abcdef_wrong")
+	test.Tap(save)
+	waitFor(t, func() bool { return !save.Disabled() })
+	if prefs.String(prefHubAPIKey) != "" {
+		t.Fatal("a refused key was saved")
+	}
+	entry.SetText(" " + goodKey + "\n")
+	test.Tap(save)
+	select {
+	case <-saved:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the key was not saved")
+	}
+	if prefs.String(prefHubAPIKey) != goodKey {
+		t.Errorf("saved key = %q", prefs.String(prefHubAPIKey))
+	}
+
+	client, err := newHubClient(goodKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	showHubDraft(w, client, &iotahub.Observation{ObservationID: "obs1", Readiness: &iotahub.Readiness{State: "ready"}})
+	test.Tap(findButton(t, w.Canvas().Overlays().Top(), "Submit"))
+	select {
+	case path := <-submitted:
+		if !strings.HasSuffix(path, "/obs1/submit") {
+			t.Errorf("submit went to %s", path)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("not submitted")
+	}
+}
+
+func waitFor(t *testing.T, done func() bool) {
+	t.Helper()
+	for range 500 {
+		if done() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("timed out")
+}
+
+func findEntry(t *testing.T, root fyne.CanvasObject) *widget.Entry {
+	t.Helper()
+	for _, o := range test.LaidOutObjects(root) {
+		if e, ok := o.(*widget.Entry); ok {
+			return e
+		}
+	}
+	t.Fatal("no entry")
+	return nil
+}
