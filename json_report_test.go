@@ -279,6 +279,31 @@ func TestJSONReportDialog(t *testing.T) {
 	}
 }
 
+// The button on the Fit tab opens the report; without a fit it starts as a miss.
+func TestJSONReportButton(t *testing.T) {
+	setCameraTiming(t, "", "", "", false)
+	oldFolder := resultsFolder
+	t.Cleanup(func() { resultsFolder = oldFolder })
+	resultsFolder = t.TempDir()
+
+	app := test.NewApp()
+	defer app.Quit()
+	w := test.NewWindow(nil)
+	defer w.Close()
+	ac := &appContext{window: w, app: app, prefs: app.Preferences(), lightCurvePlot: NewLightCurvePlot(nil, nil)}
+	w.SetContent(buildFitTab(ac).Content)
+	w.Resize(windowSizeForTest)
+
+	test.Tap(findButton(t, w.Content(), "IOTA Hub report"))
+	dialog := w.Canvas().Overlays().Top()
+	if dialog == nil {
+		t.Fatal("no dialog")
+	}
+	if got := findSelects(dialog)[0].Selected; got != "Negative (miss)" {
+		t.Errorf("result = %q", got)
+	}
+}
+
 var windowSizeForTest = fyne.NewSize(1000, 750)
 
 func findButton(t *testing.T, root fyne.CanvasObject, text string) *widget.Button {
