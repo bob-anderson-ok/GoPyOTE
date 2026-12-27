@@ -38,13 +38,45 @@ type hubAPI interface {
 	WaitForChecks(context.Context, string, time.Duration, iotahub.Progress) (*iotahub.Observation, error)
 }
 
-// newHubClient makes a client for the key. IOTA_HUB_BASE_URL selects a test server.
-func newHubClient(key string) (*iotahub.Client, error) {
+// hubOptions are the options of every client. IOTA_HUB_BASE_URL selects a test server.
+func hubOptions() []iotahub.Option {
 	options := []iotahub.Option{iotahub.WithUserAgent("GoPyOTE/" + Version)}
 	if baseURL := os.Getenv("IOTA_HUB_BASE_URL"); baseURL != "" {
 		options = append(options, iotahub.WithBaseURL(baseURL))
 	}
-	return iotahub.New(key, options...)
+	return options
+}
+
+// newHubClient makes a client for the key.
+func newHubClient(key string) (*iotahub.Client, error) {
+	return iotahub.New(key, hubOptions()...)
+}
+
+// connectToHub gets a key for this computer. show is called with the code that the
+// observer compares and approves in the browser.
+func connectToHub(ctx context.Context, show func(*iotahub.ConnectStarted)) (*iotahub.KeyExchangeResult, error) {
+	client, err := iotahub.NewWithoutKey(hubOptions()...)
+	if err != nil {
+		return nil, err
+	}
+	started, err := client.KeyExchangeConnectStart(ctx, "gopyote")
+	if err != nil {
+		return nil, err
+	}
+	show(started)
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Duration(started.Interval) * time.Second):
+		}
+		result, err := client.KeyExchangeSignInCollect(ctx, started.RequestID, started.CollectCode)
+		var hubError *iotahub.Error
+		if errors.As(err, &hubError) && hubError.Code == "sign_in_pending" {
+			continue
+		}
+		return result, err
+	}
 }
 
 // hubUploadFiles lists the files of an observation. The Hub takes the log as .txt.
@@ -237,65 +269,130 @@ func hubDraftTitle(draft *iotahub.Observation) string {
 	return "IOTA Hub: " + title
 }
 
-// showHubKeyDialog asks for an API key, checks it with the Hub and remembers it.
-func showHubKeyDialog(w fyne.Window, prefs fyne.Preferences, onSaved func()) {
-	entry := widget.NewPasswordEntry()
-	entry.SetPlaceHolder("iotahub_...")
-	keysURL, _ := url.Parse(hubKeysPage)
-	status := widget.NewLabel("")
-	status.Wrapping = fyne.TextWrapWord
-
+// showHubConnectDialog connects this computer to the observer's IOTA Hub account, in
+// the browser or with an API key, and remembers the key. note says why it is needed.
+func showHubConnectDialog(w fyne.Window, prefs fyne.Preferences, note string, onSaved func()) {
+	ctx, cancel := context.WithCancel(context.Background())
 	var dlg dialog.Dialog
-	var saveBtn *widget.Button
-	saveBtn = widget.NewButton("Save", func() {
-		key := strings.TrimSpace(entry.Text)
-		client, err := newHubClient(key)
-		if err != nil {
-			status.SetText(err.Error())
-			return
+	save := func(key string) {
+		prefs.SetString(prefHubAPIKey, key)
+		dlg.Hide()
+		if onSaved != nil {
+			onSaved()
 		}
-		saveBtn.Disable()
-		status.SetText("Checking the key...")
+	}
+	status := hubText("", theme.SizeNameText, false)
+	fail := func(err error) {
+		status.Importance = widget.DangerImportance
+		status.SetText(err.Error())
+	}
+	inform := func(text string) {
+		status.Importance = widget.MediumImportance
+		status.SetText(text)
+	}
+
+	code := hubText("", theme.SizeNameHeadingText, true)
+	code.Alignment = fyne.TextAlignCenter
+	page := widget.NewHyperlink("Open the page again", nil)
+	page.Alignment = fyne.TextAlignCenter
+	approval := container.NewVBox(code, page)
+	approval.Hide()
+	var connectBtn *widget.Button
+	connectBtn = widget.NewButtonWithIcon("Connect in the browser", theme.LoginIcon(), func() {
+		connectBtn.Disable()
+		inform("Contacting IOTA Hub...")
 		go func() {
-			_, err := client.ListObservations(context.Background(), iotahub.ObservationFilter{SubmissionStatus: "draft", Limit: 1})
+			result, err := connectToHub(ctx, func(started *iotahub.ConnectStarted) {
+				fyne.Do(func() {
+					code.SetText(started.UserCode)
+					if address, err := url.Parse(started.VerificationURL); err == nil {
+						page.SetURL(address)
+						_ = fyne.CurrentApp().OpenURL(address) // the link is there if this fails
+					}
+					approval.Show()
+					inform("Sign in to IOTA Hub in the browser, check that it shows this code, and approve.")
+				})
+			})
 			fyne.Do(func() {
-				saveBtn.Enable()
+				if ctx.Err() != nil {
+					return // the dialog is closed
+				}
 				if err != nil {
-					status.SetText(err.Error())
+					approval.Hide()
+					connectBtn.Enable()
+					fail(err)
 					return
 				}
-				prefs.SetString(prefHubAPIKey, key)
-				dlg.Hide()
-				if onSaved != nil {
-					onSaved()
+				logAction("Connected to IOTA Hub")
+				save(result.APIKey)
+				if onSaved == nil {
+					dialog.ShowInformation("IOTA Hub", "Connected as "+result.Account.Email+".", w)
 				}
 			})
 		}()
 	})
-	saveBtn.Importance = widget.HighImportance
-	removeBtn := widget.NewButton("Remove saved key", func() {
+	connectBtn.Importance = widget.HighImportance
+
+	entry := widget.NewPasswordEntry()
+	entry.SetPlaceHolder("iotahub_...")
+	keysURL, _ := url.Parse(hubKeysPage)
+	var saveBtn *widget.Button
+	saveBtn = widget.NewButton("Save key", func() {
+		key := strings.TrimSpace(entry.Text)
+		client, err := newHubClient(key)
+		if err != nil {
+			fail(err)
+			return
+		}
+		saveBtn.Disable()
+		inform("Checking the key...")
+		go func() {
+			_, err := client.ListObservations(ctx, iotahub.ObservationFilter{SubmissionStatus: "draft", Limit: 1})
+			fyne.Do(func() {
+				if ctx.Err() != nil {
+					return // the dialog is closed
+				}
+				saveBtn.Enable()
+				if err != nil {
+					fail(err)
+					return
+				}
+				save(key)
+			})
+		}()
+	})
+	manual := widget.NewAccordion(widget.NewAccordionItem("Use an API key instead", container.NewVBox(
+		container.NewHBox(widget.NewLabel("Create an API key on IOTA Hub and paste it here."), widget.NewHyperlink("Open the API keys page", keysURL)),
+		container.NewBorder(nil, nil, nil, saveBtn, entry))))
+
+	disconnectBtn := widget.NewButton("Disconnect", func() {
 		prefs.RemoveValue(prefHubAPIKey)
 		dlg.Hide()
 	})
 	if prefs.String(prefHubAPIKey) == "" {
-		removeBtn.Disable()
+		disconnectBtn.Hide()
+	} else if note == "" {
+		note = "This computer is connected to IOTA Hub. Connect again to change the account."
+	}
+	if note == "" {
+		note = "Connect GoPyOTE to your IOTA Hub account to upload observations."
 	}
 
-	dlg = dialog.NewCustomWithoutButtons("IOTA Hub API key", container.NewVBox(
-		container.NewHBox(widget.NewLabel("Create an API key on IOTA Hub and paste it here."), widget.NewHyperlink("Open the API keys page", keysURL)),
-		entry, status,
-		container.NewHBox(removeBtn, layout.NewSpacer(), widget.NewButton("Cancel", func() { dlg.Hide() }), saveBtn),
+	dlg = dialog.NewCustomWithoutButtons("Connect to IOTA Hub", container.NewBorder(nil,
+		container.NewHBox(disconnectBtn, layout.NewSpacer(), widget.NewButton("Close", func() { dlg.Hide() })), nil, nil,
+		container.NewVBox(hubText(note, theme.SizeNameText, false), container.NewCenter(connectBtn), approval, status, manual),
 	), w)
-	dlg.Resize(fyne.NewSize(600, 220))
+	dlg.SetOnClosed(cancel)
+	dlg.Resize(fyne.NewSize(620, 400))
 	dlg.Show()
 }
 
-// showHubUpload uploads the saved report with its light curve and log, asking for an
-// API key first if there is none.
+// showHubUpload uploads the saved report with its light curve and log, connecting
+// to the Hub first if needed.
 func showHubUpload(w fyne.Window, prefs fyne.Preferences, folder, lightCurvePath string) {
 	key := prefs.String(prefHubAPIKey)
 	if key == "" {
-		showHubKeyDialog(w, prefs, func() { showHubUpload(w, prefs, folder, lightCurvePath) })
+		showHubConnectDialog(w, prefs, "", func() { showHubUpload(w, prefs, folder, lightCurvePath) })
 		return
 	}
 	client, err := newHubClient(key)
@@ -329,6 +426,10 @@ func showHubUpload(w fyne.Window, prefs fyne.Preferences, folder, lightCurvePath
 			switch {
 			case canceled:
 				logAction("IOTA Hub upload canceled")
+			case hubError != nil && hubError.Status == 401: // the key expired or was revoked
+				logAction(fmt.Sprintf("IOTA Hub refused the key: %v", err))
+				showHubConnectDialog(w, prefs, "IOTA Hub no longer accepts this computer's key. Connect again to continue the upload.",
+					func() { showHubUpload(w, prefs, folder, lightCurvePath) })
 			case err != nil:
 				logAction(fmt.Sprintf("IOTA Hub upload failed: %v", err))
 				dialog.ShowError(fmt.Errorf("the upload to IOTA Hub failed: %w", err), w)

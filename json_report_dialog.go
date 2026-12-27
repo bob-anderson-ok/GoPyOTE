@@ -183,10 +183,10 @@ func showJSONReportDialog(w fyne.Window, prefs fyne.Preferences, fill *sodisPreF
 		}
 	})
 	uploadBtn.Importance = widget.HighImportance
-	keyBtn := widget.NewButton("API key", func() { showHubKeyDialog(w, prefs, nil) })
+	accountBtn := widget.NewButton("IOTA Hub account", func() { showHubConnectDialog(w, prefs, "", nil) })
 	cancelBtn := widget.NewButton("Cancel", func() { dlg.Hide() })
 
-	buttons := container.NewHBox(keyBtn, layout.NewSpacer(), cancelBtn, saveBtn, uploadBtn)
+	buttons := container.NewHBox(accountBtn, layout.NewSpacer(), cancelBtn, saveBtn, uploadBtn)
 	dlg = dialog.NewCustomWithoutButtons("IOTA Hub report", container.NewBorder(nil, buttons, nil, nil, scroll), w)
 	dlg.Resize(fyne.NewSize(800, 650))
 	dlg.Show()

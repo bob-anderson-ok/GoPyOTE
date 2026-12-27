@@ -146,10 +146,15 @@ func TestHubKeyAndSubmit(t *testing.T) {
 	prefs := app.Preferences()
 
 	saved := make(chan bool, 1)
-	showHubKeyDialog(w, prefs, func() { saved <- true })
+	showHubConnectDialog(w, prefs, "", func() { saved <- true })
 	overlay := w.Canvas().Overlays().Top()
+	for _, o := range test.LaidOutObjects(overlay) {
+		if manual, ok := o.(*widget.Accordion); ok {
+			manual.OpenAll()
+		}
+	}
 	entry := findEntry(t, overlay)
-	save := findButton(t, overlay, "Save")
+	save := findButton(t, overlay, "Save key")
 
 	entry.SetText("iotahub_0123456789abcdef_wrong")
 	test.Tap(save)
@@ -182,6 +187,76 @@ func TestHubKeyAndSubmit(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("not submitted")
 	}
+}
+
+// Connecting shows the Hub's code, waits for the approval and saves the key. An upload
+// with a refused key offers to connect again.
+func TestHubConnect(t *testing.T) {
+	const goodKey = "iotahub_0123456789abcdef_secret"
+	collects := 0
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/key-exchange/connect"):
+			rw.WriteHeader(http.StatusCreated)
+			_, _ = rw.Write([]byte(`{"request_id":"r1","collect_code":"c1","verification_url":"https://hub.example.org/connect","interval":0,"user_code":"BCDF-GHJK"}`))
+		case strings.HasSuffix(r.URL.Path, "/r1/collect"):
+			if collects++; collects == 1 {
+				rw.WriteHeader(http.StatusConflict)
+				_, _ = rw.Write([]byte(`{"code":"sign_in_pending","message":"Not yet"}`))
+				return
+			}
+			_, _ = rw.Write([]byte(`{"api_key":"` + goodKey + `","key_id":"k1","expires_at":"x","account":{"email":"a@example.org"}}`))
+		default:
+			rw.WriteHeader(http.StatusUnauthorized)
+			_, _ = rw.Write([]byte(`{"code":"expired_api_key","message":"Expired"}`))
+		}
+	}))
+	defer server.Close()
+	t.Setenv("IOTA_HUB_BASE_URL", server.URL)
+
+	var code string
+	result, err := connectToHub(context.Background(), func(started *iotahub.ConnectStarted) { code = started.UserCode })
+	if err != nil || code != "BCDF-GHJK" || result.APIKey != goodKey || collects != 2 {
+		t.Fatalf("code %q, %d collects, error %v", code, collects, err)
+	}
+
+	app := test.NewApp()
+	defer app.Quit()
+	w := test.NewWindow(nil)
+	defer w.Close()
+	w.Resize(windowSizeForTest)
+	saved := make(chan bool, 1)
+	showHubConnectDialog(w, app.Preferences(), "", func() { saved <- true })
+	test.Tap(findButton(t, w.Canvas().Overlays().Top(), "Connect in the browser"))
+	select {
+	case <-saved:
+	case <-time.After(5 * time.Second):
+		t.Fatal("not connected")
+	}
+	if app.Preferences().String(prefHubAPIKey) != goodKey {
+		t.Error("the key was not saved")
+	}
+
+	folder := t.TempDir()
+	for _, name := range []string{jsonReportFileName, "curve.csv"} {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte("x"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	showHubUpload(w, app.Preferences(), folder, filepath.Join(folder, "curve.csv"))
+	waitFor(t, func() bool {
+		top := w.Canvas().Overlays().Top()
+		if top == nil {
+			return false
+		}
+		for _, o := range test.LaidOutObjects(top) {
+			if l, ok := o.(*widget.Label); ok && strings.Contains(l.Text, "no longer accepts") {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func waitFor(t *testing.T, done func() bool) {
