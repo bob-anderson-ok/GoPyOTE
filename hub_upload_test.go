@@ -84,22 +84,36 @@ func TestHubUpload(t *testing.T) {
 	}
 }
 
-func TestHubDraftText(t *testing.T) {
-	text := hubDraftText(&iotahub.Observation{
-		Readiness: &iotahub.Readiness{State: "needs_attention", MissingRequired: []string{"log"}},
+func TestHubDraftView(t *testing.T) {
+	app := test.NewApp()
+	defer app.Quit()
+	view := hubDraftView(&iotahub.Observation{
+		Files:     map[string]*iotahub.FileVersion{"report": {Filename: "report.json"}, "log": nil},
+		Readiness: &iotahub.Readiness{State: "needs_attention", MissingRequired: []string{"log", "observer_email"}},
 		Checks: &iotahub.Checks{Findings: []iotahub.Finding{
-			{Message: "Wrong date.", HowToFix: "Correct it."},
+			{Name: "Near predicted time", Message: "Wrong date.", HowToFix: "Correct it."},
 			{Message: "Settled.", Dismissal: &iotahub.Dismissal{}},
-		}, Skipped: []iotahub.SkippedCheck{{Name: "Times match the log"}, {Name: "File names"}}},
+		}, Skipped: []iotahub.SkippedCheck{{Name: "Times match the log", Reason: "No log."}, {Name: "File names"}}},
 		SubmissionStatus: "draft",
 		OWC:              &iotahub.OWC{Resolution: &iotahub.OWCResolution{Reason: "No event found."}},
 	})
-	for _, want := range []string{"Not linked to an Occult Watcher event. No event found. It", "did not run: Times match the log, File names."} {
+	var shown []string
+	for _, o := range test.LaidOutObjects(view) {
+		switch o := o.(type) {
+		case *widget.Label:
+			shown = append(shown, o.Text)
+		case *widget.Accordion:
+			shown = append(shown, o.Items[0].Title)
+		}
+	}
+	text := strings.Join(shown, "|")
+	for _, want := range []string{"Needs attention", "Near predicted time|Wrong date.|Correct it.", "report.json", "Missing|Log",
+		"Missing|observer_email", "No event found.", "2 checks did not run"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("%q is missing from %s", want, text)
 		}
 	}
-	if !strings.Contains(text, "Missing file: log") || !strings.Contains(text, "Wrong date. Correct it.") || strings.Contains(text, "Settled.") {
+	if strings.Contains(text, "Settled.") || strings.Contains(text, "Ready to submit") {
 		t.Errorf("text = %s", text)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image/color"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -11,9 +12,11 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/layout"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	iotahub "github.com/skycarl/iota-hub-go"
 )
@@ -94,42 +97,144 @@ func hubDraftReady(draft *iotahub.Observation) bool {
 	return draft.Readiness != nil && draft.Readiness.State == "ready"
 }
 
-// hubDraftText describes the draft and what the Hub's checks found.
-func hubDraftText(draft *iotahub.Observation) string {
-	var lines []string
-	if hubDraftReady(draft) {
-		lines = append(lines, "The observation is on IOTA Hub as a draft, and it is ready to submit.")
-	} else {
-		lines = append(lines, "The observation is on IOTA Hub as a draft. It needs attention before it can be submitted: "+
-			"correct the report and upload it again, or finish the draft on IOTA Hub.")
+// hubSlots are the files of an upload, in the order the draft screen lists them.
+var hubSlots = []struct{ slot, label string }{
+	{iotahub.SlotReport, "Report"},
+	{iotahub.SlotLightcurve, "Light curve"},
+	{iotahub.SlotLog, "Log"},
+}
+
+// hubText is a wrapped label in the given size.
+func hubText(text string, size fyne.ThemeSizeName, bold bool) *widget.Label {
+	label := widget.NewLabel(text)
+	label.Wrapping = fyne.TextWrapWord
+	label.SizeName = size
+	label.TextStyle.Bold = bold
+	return label
+}
+
+// hubPanel puts the content on a rounded background, beside an icon.
+func hubPanel(icon fyne.Resource, tint color.Color, content ...fyne.CanvasObject) fyne.CanvasObject {
+	background := canvas.NewRectangle(tint)
+	background.CornerRadius = 8
+	side := container.New(layout.NewCustomPaddedLayout(9, 0, 6, 0), container.NewVBox(widget.NewIcon(icon)))
+	body := container.New(layout.NewCustomPaddedVBoxLayout(-8), content...)
+	return container.NewStack(background, container.NewPadded(container.NewBorder(nil, nil, side, nil, body)))
+}
+
+// hubTint is a theme color, faint enough to be a background.
+func hubTint(name fyne.ThemeColorName) color.Color {
+	r, g, b, _ := theme.Color(name).RGBA()
+	return color.NRGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8), A: 45}
+}
+
+// hubDraftView shows the draft and what the Hub's checks found.
+func hubDraftView(draft *iotahub.Observation) fyne.CanvasObject {
+	view := container.NewVBox()
+	section := func(title string) {
+		view.Add(hubText(title, theme.SizeNameText, true))
 	}
-	if draft.Readiness != nil {
-		for _, slot := range draft.Readiness.MissingRequired {
-			lines = append(lines, "- Missing file: "+slot)
+	plain := theme.Color(theme.ColorNameInputBackground)
+
+	if hubDraftReady(draft) {
+		view.Add(hubPanel(theme.NewSuccessThemedResource(theme.ConfirmIcon()), hubTint(theme.ColorNameSuccess),
+			hubText("Ready to submit", theme.SizeNameSubHeadingText, true),
+			hubText("Uploaded to IOTA Hub as a draft.", theme.SizeNameText, false)))
+	} else {
+		view.Add(hubPanel(theme.NewWarningThemedResource(theme.WarningIcon()), hubTint(theme.ColorNameWarning),
+			hubText("Needs attention", theme.SizeNameSubHeadingText, true),
+			hubText("Uploaded to IOTA Hub as a draft. Correct the report and upload it again, or finish the draft on IOTA Hub.",
+				theme.SizeNameText, false)))
+	}
+
+	if draft.Checks != nil {
+		first := true
+		for _, finding := range draft.Checks.Findings {
+			if finding.Dismissal != nil {
+				continue
+			}
+			if first {
+				section("To fix")
+				first = false
+			}
+			content := []fyne.CanvasObject{hubText(finding.Name, theme.SizeNameText, true),
+				hubText(finding.Message, theme.SizeNameText, false)}
+			if finding.HowToFix != "" {
+				content = append(content, hubText(finding.HowToFix, theme.SizeNameText, false))
+			}
+			view.Add(hubPanel(theme.NewWarningThemedResource(theme.WarningIcon()), plain, content...))
 		}
 	}
-	if draft.Checks != nil {
-		for _, finding := range draft.Checks.Findings {
-			if finding.Dismissal == nil {
-				lines = append(lines, strings.TrimSpace("- "+finding.Message+" "+finding.HowToFix))
+
+	missing := map[string]bool{}
+	if draft.Readiness != nil {
+		for _, slot := range draft.Readiness.MissingRequired {
+			missing[slot] = true
+		}
+	}
+	files := container.New(layout.NewCustomPaddedVBoxLayout(-8))
+	addFile := func(label, name string, ok bool) {
+		icon, importance := fyne.Resource(theme.NewSuccessThemedResource(theme.ConfirmIcon())), widget.MediumImportance
+		if !ok {
+			icon, importance = theme.NewWarningThemedResource(theme.WarningIcon()), widget.WarningImportance
+		}
+		value := widget.NewLabel(name)
+		value.Truncation = fyne.TextTruncateEllipsis
+		value.Importance = importance
+		title := container.NewGridWrap(fyne.NewSize(110, widget.NewLabel(label).MinSize().Height), widget.NewLabel(label))
+		files.Add(container.NewBorder(nil, nil, container.NewHBox(widget.NewIcon(icon), title), nil, value))
+	}
+	for _, s := range hubSlots {
+		if missing[s.slot] {
+			addFile(s.label, "Missing", false)
+		} else if file := draft.Files[s.slot]; file != nil {
+			addFile(s.label, file.Filename, true)
+		}
+		delete(missing, s.slot)
+	}
+	if draft.Readiness != nil {
+		for _, item := range draft.Readiness.MissingRequired {
+			if missing[item] {
+				addFile(item, "Missing", false)
 			}
 		}
 	}
+	if len(files.Objects) > 0 {
+		view.Add(container.New(layout.NewCustomPaddedVBoxLayout(-4), hubText("Files", theme.SizeNameText, true), files))
+	}
+
 	if iotahub.OWCUnresolved(draft) {
-		line := "- Not linked to an Occult Watcher event."
+		content := []fyne.CanvasObject{hubText("Not linked to an Occult Watcher event", theme.SizeNameText, true)}
 		if reason := draft.OWC.Resolution.Reason; reason != "" {
-			line += " " + strings.TrimSuffix(reason, ".") + "."
+			content = append(content, hubText(reason, theme.SizeNameText, false))
 		}
-		lines = append(lines, line+" It can be linked on IOTA Hub, and can be submitted without a link.")
+		content = append(content, hubText("Optional. It can be linked on IOTA Hub.", theme.SizeNameText, false))
+		view.Add(hubPanel(theme.InfoIcon(), plain, content...))
 	}
 	if skipped := iotahub.SkippedChecks(draft); len(skipped) > 0 {
-		names := make([]string, len(skipped))
-		for i, check := range skipped {
-			names[i] = check.Name
+		list := container.New(layout.NewCustomPaddedVBoxLayout(-8))
+		for _, check := range skipped {
+			list.Add(hubText(check.Name+": "+check.Reason, theme.SizeNameText, false))
 		}
-		lines = append(lines, "- Checks that did not run: "+strings.Join(names, ", ")+". They do not block submission.")
+		title := fmt.Sprintf("%d checks did not run (does not block submission)", len(skipped))
+		if len(skipped) == 1 {
+			title = "1 check did not run (does not block submission)"
+		}
+		view.Add(widget.NewAccordion(widget.NewAccordionItem(title, list)))
 	}
-	return strings.Join(lines, "\n\n")
+	return view
+}
+
+// hubDraftTitle names the observation as the Hub read it from the report.
+func hubDraftTitle(draft *iotahub.Observation) string {
+	title := draft.Metadata.AsteroidName
+	if number := draft.Metadata.AsteroidID; number != "" {
+		title = strings.TrimSpace("(" + number + ") " + title)
+	}
+	if title == "" {
+		return "IOTA Hub"
+	}
+	return "IOTA Hub: " + title
 }
 
 // showHubKeyDialog asks for an API key, checks it with the Hub and remembers it.
@@ -238,13 +343,10 @@ func showHubUpload(w fyne.Window, prefs fyne.Preferences, folder, lightCurvePath
 
 // showHubDraft shows an uploaded draft and lets the observer submit it.
 func showHubDraft(w fyne.Window, client *iotahub.Client, draft *iotahub.Observation) {
-	text := widget.NewLabel(hubDraftText(draft))
-	text.Wrapping = fyne.TextWrapWord
-
 	var dlg dialog.Dialog
 	buttons := container.NewHBox(layout.NewSpacer(), widget.NewButton("Close", func() { dlg.Hide() }))
 	if page, err := url.Parse(draft.WebURL); err == nil && draft.WebURL != "" {
-		buttons.Add(widget.NewButton("Open on IOTA Hub", func() {
+		buttons.Add(widget.NewButtonWithIcon("Open on IOTA Hub", theme.ComputerIcon(), func() {
 			if err := fyne.CurrentApp().OpenURL(page); err != nil {
 				dialog.ShowError(err, w)
 			}
@@ -272,7 +374,8 @@ func showHubDraft(w fyne.Window, client *iotahub.Client, draft *iotahub.Observat
 		submitBtn.Importance = widget.HighImportance
 		buttons.Add(submitBtn)
 	}
-	dlg = dialog.NewCustomWithoutButtons("IOTA Hub", container.NewBorder(nil, buttons, nil, nil, container.NewVScroll(text)), w)
-	dlg.Resize(fyne.NewSize(600, 350))
+	dlg = dialog.NewCustomWithoutButtons(hubDraftTitle(draft),
+		container.NewBorder(nil, container.NewVBox(widget.NewSeparator(), buttons), nil, nil, container.NewVScroll(container.New(layout.NewCustomPaddedLayout(0, 0, 0, 14), hubDraftView(draft)))), w)
+	dlg.Resize(fyne.NewSize(660, 540))
 	dlg.Show()
 }
