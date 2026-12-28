@@ -32,6 +32,8 @@ func showJSONReportDialog(w fyne.Window, prefs fyne.Preferences, fill *sodisPreF
 		form.timeDevice = prefs.String(prefJSONReportDevice)
 	}
 	form.station = prefs.String(prefJSONReportStation)
+	prefilled := form
+	form.restore(jsonReportForms[resultsFolder])
 
 	entry := func(value *string, placeHolder string) *widget.Entry {
 		e := widget.NewEntry()
@@ -44,6 +46,7 @@ func showJSONReportDialog(w fyne.Window, prefs fyne.Preferences, fill *sodisPreF
 		e := widget.NewMultiLineEntry()
 		e.Wrapping = fyne.TextWrapWord
 		e.SetMinRowsVisible(3)
+		e.SetText(*value)
 		e.OnChanged = func(s string) { *value = s }
 		return e
 	}
@@ -82,9 +85,11 @@ func showJSONReportDialog(w fyne.Window, prefs fyne.Preferences, fill *sodisPreF
 		widget.NewLabelWithStyle("D and R", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 		widget.NewSeparator(), times)
 	if sessionAcqDelay == "" {
-		timesBox.Add(widget.NewCheck("No camera delay correction is needed for this camera", func(on bool) {
+		noDelay := widget.NewCheck("No camera delay correction is needed for this camera", func(on bool) {
 			form.noDelayNeeded = on
-		}))
+		})
+		noDelay.Checked = form.noDelayNeeded
+		timesBox.Add(noDelay)
 	}
 
 	resultSelect := choice(&form.result, reportResults)
@@ -103,6 +108,7 @@ func showJSONReportDialog(w fyne.Window, prefs fyne.Preferences, fill *sodisPreF
 	showTimes()
 
 	more := widget.NewCheck("There were more observers than these", func(on bool) { form.moreObservers = on })
+	more.Checked = form.moreObservers
 
 	content := container.NewVBox(
 		section("Event",
@@ -145,7 +151,7 @@ func showJSONReportDialog(w fyne.Window, prefs fyne.Preferences, fill *sodisPreF
 			item("For the reviewer only", multiLine(&form.reviewerComments)),
 		),
 	)
-	scroll := container.NewVScroll(content)
+	scroll := container.NewVScroll(container.New(layout.NewCustomPaddedLayout(0, 0, 0, 14), content)) // clear of the scroll bar
 
 	var dlg dialog.Dialog
 	save := func() (savePath string, ok bool) {
@@ -167,6 +173,7 @@ func showJSONReportDialog(w fyne.Window, prefs fyne.Preferences, fill *sodisPreF
 			dialog.ShowError(fmt.Errorf("error writing the IOTA Hub report: %w", err), w)
 			return "", false
 		}
+		jsonReportForms[resultsFolder] = savedJSONReport{prefilled, form}
 		prefs.SetString(prefJSONReportDevice, form.timeDevice)
 		prefs.SetString(prefJSONReportStation, strings.TrimSpace(form.station))
 		logAction(fmt.Sprintf("IOTA Hub report saved: %s", savePath))

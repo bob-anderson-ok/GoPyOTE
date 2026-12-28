@@ -115,10 +115,10 @@ const hubMaxApertureBytes = 500 << 20
 
 // hubUploadFiles lists the files of an observation, under the name of its report. The
 // log and the aperture record (PyMovie's .pymovie or Tangra's .lc, saved with the light
-// curve) are left out if there are none.
-func hubUploadFiles(folder, reportPath, lightCurvePath string) []iotahub.File {
+// curve) are left out if there are none; apertureNote then says why there is no record.
+func hubUploadFiles(folder, reportPath, lightCurvePath string) (files []iotahub.File, apertureNote string) {
 	stem := strings.TrimSuffix(filepath.Base(reportPath), filepath.Ext(reportPath))
-	files := []iotahub.File{
+	files = []iotahub.File{
 		{Slot: iotahub.SlotReport, Path: reportPath},
 		{Slot: iotahub.SlotLightcurve, Path: lightCurvePath, Name: stem + ".csv"},
 	}
@@ -128,20 +128,25 @@ func hubUploadFiles(folder, reportPath, lightCurvePath string) []iotahub.File {
 		files = append(files, iotahub.File{Slot: iotahub.SlotLog, Path: logPath, Name: stem + ".pyote_log.txt"})
 	}
 	beside := filepath.Join(filepath.Dir(lightCurvePath), name)
+	apertureNote = "No " + name + ".pymovie or " + name + ".lc found"
 	for _, path := range []string{beside + ".pymovie", beside + ".lc"} {
 		info, err := os.Stat(path)
 		if err != nil || info.IsDir() || info.Size() == 0 {
 			continue
 		}
 		if info.Size() > hubMaxApertureBytes {
-			logAction("Not uploaded, larger than 500 MB: " + path)
+			apertureNote = "Not uploaded, over 500 MB: " + filepath.Base(path)
+			logAction("Not uploaded, over 500 MB: " + path)
 			continue
 		}
 		files = append(files, iotahub.File{Slot: iotahub.SlotApertureRecord, Path: path, Name: stem + filepath.Ext(path)})
-		break
+		return files, ""
 	}
-	return files
+	return files, apertureNote
 }
+
+// errHubSubmitted means that the observation can no longer be changed by an upload.
+var errHubSubmitted = errors.New("this observation is already submitted, so nothing was uploaded; it can be changed on IOTA Hub")
 
 // uploadToHub uploads the files and waits for the Hub's checks. It never submits. With
 // the id of an earlier draft it replaces the files there, unless that draft is gone.
@@ -157,7 +162,7 @@ func uploadToHub(ctx context.Context, hub hubAPI, draftID string, files []iotahu
 		case err != nil:
 			return nil, err
 		case draft.SubmissionStatus != "draft":
-			return nil, fmt.Errorf("this observation is already submitted; change it on IOTA Hub: %s", draft.WebURL)
+			return draft, errHubSubmitted
 		}
 	}
 	if draftID == "" {
@@ -232,8 +237,9 @@ func hubTint(name fyne.ThemeColorName) color.Color {
 	return color.NRGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8), A: 45}
 }
 
-// hubDraftView shows the draft and what the Hub's checks found.
-func hubDraftView(draft *iotahub.Observation) fyne.CanvasObject {
+// hubDraftView shows the draft and what the Hub's checks found. apertureNote says why
+// no aperture record was uploaded.
+func hubDraftView(draft *iotahub.Observation, apertureNote string) fyne.CanvasObject {
 	view := container.NewVBox()
 	section := func(title string) {
 		view.Add(hubText(title, theme.SizeNameText, true))
@@ -286,29 +292,30 @@ func hubDraftView(draft *iotahub.Observation) fyne.CanvasObject {
 		}
 	}
 	files := container.New(layout.NewCustomPaddedVBoxLayout(-8))
-	addFile := func(label, name string, ok bool) {
-		icon, importance := fyne.Resource(theme.NewSuccessThemedResource(theme.ConfirmIcon())), widget.MediumImportance
-		if !ok {
-			icon, importance = theme.NewWarningThemedResource(theme.WarningIcon()), widget.WarningImportance
-		}
+	addFile := func(label, name string, icon fyne.Resource, importance widget.Importance) {
 		value := widget.NewLabel(name)
 		value.Truncation = fyne.TextTruncateEllipsis
 		value.Importance = importance
 		title := container.NewGridWrap(fyne.NewSize(130, widget.NewLabel(label).MinSize().Height), widget.NewLabel(label))
 		files.Add(container.NewBorder(nil, nil, container.NewHBox(widget.NewIcon(icon), title), nil, value))
 	}
+	addMissing := func(label string) {
+		addFile(label, "Missing", theme.NewWarningThemedResource(theme.WarningIcon()), widget.WarningImportance)
+	}
 	for _, s := range hubSlots {
 		if missing[s.slot] {
-			addFile(s.label, "Missing", false)
+			addMissing(s.label)
 		} else if file := draft.Files[s.slot]; file != nil {
-			addFile(s.label, file.Filename, true)
+			addFile(s.label, file.Filename, theme.NewSuccessThemedResource(theme.ConfirmIcon()), widget.MediumImportance)
+		} else if s.slot == iotahub.SlotApertureRecord && apertureNote != "" {
+			addFile(s.label, apertureNote, theme.InfoIcon(), widget.MediumImportance)
 		}
 		delete(missing, s.slot)
 	}
 	if draft.Readiness != nil {
 		for _, item := range draft.Readiness.MissingRequired {
 			if missing[item] {
-				addFile(item, "Missing", false)
+				addMissing(item)
 			}
 		}
 	}
@@ -526,7 +533,7 @@ func showHubUpload(w fyne.Window, prefs fyne.Preferences, folder, reportPath, li
 
 	remembered := hubDraftKey{server, folder}
 	draftID := hubDrafts[remembered]
-	files := hubUploadFiles(folder, reportPath, lightCurvePath)
+	files, apertureNote := hubUploadFiles(folder, reportPath, lightCurvePath)
 	logAction("Uploading to IOTA Hub")
 	go func() {
 		draft, err := uploadToHub(ctx, client, draftID, files, func(message string) {
@@ -546,20 +553,29 @@ func showHubUpload(w fyne.Window, prefs fyne.Preferences, folder, reportPath, li
 				logAction(fmt.Sprintf("IOTA Hub refused the key: %v", err))
 				showHubConnectDialog(w, prefs, "IOTA Hub no longer accepts this computer's key. Connect again to continue the upload.",
 					func() { showHubUpload(w, prefs, folder, reportPath, lightCurvePath) })
+			case errors.Is(err, errHubSubmitted):
+				logAction("Not uploaded, already submitted to IOTA Hub")
+				dialog.ShowCustomConfirm("Already submitted", "Open on IOTA Hub", "Close",
+					widget.NewLabel("This observation is already submitted, so nothing was uploaded.\nIt can be changed on IOTA Hub."),
+					func(open bool) {
+						if page, err := hubPage(draft.WebURL); open && err == nil {
+							_ = fyne.CurrentApp().OpenURL(page)
+						}
+					}, w)
 			case err != nil:
 				logAction(fmt.Sprintf("IOTA Hub upload failed: %v", err))
 				dialog.ShowError(fmt.Errorf("the upload to IOTA Hub failed: %w", err), w)
 			default:
 				hubDrafts[remembered] = draft.ObservationID
 				logAction("Uploaded to IOTA Hub: " + draft.WebURL)
-				showHubDraft(w, client, draft)
+				showHubDraft(w, client, draft, apertureNote)
 			}
 		})
 	}()
 }
 
 // showHubDraft shows an uploaded observation, and lets the observer submit a draft.
-func showHubDraft(w fyne.Window, client *iotahub.Client, draft *iotahub.Observation) {
+func showHubDraft(w fyne.Window, client *iotahub.Client, draft *iotahub.Observation, apertureNote string) {
 	var dlg dialog.Dialog
 	buttons := container.NewHBox(layout.NewSpacer(), widget.NewButton("Close", func() { dlg.Hide() }))
 	if page, err := hubPage(draft.WebURL); err == nil {
@@ -584,7 +600,7 @@ func showHubDraft(w fyne.Window, client *iotahub.Client, draft *iotahub.Observat
 					}
 					logAction("Submitted to IOTA Hub")
 					dlg.Hide()
-					showHubDraft(w, client, submitted)
+					showHubDraft(w, client, submitted, "")
 				})
 			}()
 		})
@@ -592,7 +608,7 @@ func showHubDraft(w fyne.Window, client *iotahub.Client, draft *iotahub.Observat
 		buttons.Add(submitBtn)
 	}
 	dlg = dialog.NewCustomWithoutButtons(hubDraftTitle(draft),
-		container.NewBorder(nil, container.NewVBox(widget.NewSeparator(), buttons), nil, nil, container.NewVScroll(container.New(layout.NewCustomPaddedLayout(0, 0, 0, 14), hubDraftView(draft)))), w)
+		container.NewBorder(nil, container.NewVBox(widget.NewSeparator(), buttons), nil, nil, container.NewVScroll(container.New(layout.NewCustomPaddedLayout(0, 0, 0, 14), hubDraftView(draft, apertureNote)))), w)
 	dlg.Resize(fyne.NewSize(660, 540))
 	dlg.Show()
 }

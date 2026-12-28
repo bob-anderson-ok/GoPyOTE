@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -50,8 +51,8 @@ func TestHubUpload(t *testing.T) {
 	}
 	report := filepath.Join(folder, "20240102_428_Monachia_Simpson_POS.json")
 	obs := t.TempDir()
-	files := hubUploadFiles(folder, report, filepath.Join(obs, "curve.csv"))
-	if len(files) != 3 || files[1].Name != "20240102_428_Monachia_Simpson_POS.csv" ||
+	files, note := hubUploadFiles(folder, report, filepath.Join(obs, "curve.csv"))
+	if len(files) != 3 || note != "No curve.pymovie or curve.lc found" || files[1].Name != "20240102_428_Monachia_Simpson_POS.csv" ||
 		files[2].Slot != iotahub.SlotLog || files[2].Name != "20240102_428_Monachia_Simpson_POS.pyote_log.txt" {
 		t.Fatalf("files = %+v", files)
 	}
@@ -60,8 +61,8 @@ func TestHubUpload(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	files = hubUploadFiles(folder, report, filepath.Join(obs, "curve.csv"))
-	if len(files) != 4 || files[3].Slot != iotahub.SlotApertureRecord || filepath.Base(files[3].Path) != "curve.pymovie" ||
+	files, note = hubUploadFiles(folder, report, filepath.Join(obs, "curve.csv"))
+	if len(files) != 4 || note != "" || files[3].Slot != iotahub.SlotApertureRecord || filepath.Base(files[3].Path) != "curve.pymovie" ||
 		files[3].Name != "20240102_428_Monachia_Simpson_POS.pymovie" {
 		t.Fatalf("files = %+v", files)
 	}
@@ -98,7 +99,7 @@ func TestHubUpload(t *testing.T) {
 	}
 
 	submitted := &fakeHub{draft: &iotahub.Observation{SubmissionStatus: "submitted"}}
-	if _, err := uploadToHub(ctx, submitted, "old", files, quiet); err == nil || submitted.replaced != nil {
+	if _, err := uploadToHub(ctx, submitted, "old", files, quiet); !errors.Is(err, errHubSubmitted) || submitted.replaced != nil {
 		t.Errorf("an upload changed a submitted observation (error %v)", err)
 	}
 }
@@ -115,7 +116,7 @@ func TestHubDraftView(t *testing.T) {
 		}, Skipped: []iotahub.SkippedCheck{{Name: "Times match the log", Reason: "No log."}, {Name: "File names"}}},
 		SubmissionStatus: "draft",
 		OWC:              &iotahub.OWC{Resolution: &iotahub.OWCResolution{Reason: "No event found."}},
-	})
+	}, "No curve.pymovie found")
 	var shown []string
 	for _, o := range test.LaidOutObjects(view) {
 		switch o := o.(type) {
@@ -127,7 +128,7 @@ func TestHubDraftView(t *testing.T) {
 	}
 	text := strings.Join(shown, "|")
 	for _, want := range []string{"Draft, needs attention", "Near predicted time|Wrong date.|Correct it.", "report.json", "Missing|Log",
-		"Missing|observer_email", "No event found.", "2 checks did not run"} {
+		"Missing|observer_email", "No event found.", "No curve.pymovie found|Aperture record", "2 checks did not run"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("%q is missing from %s", want, text)
 		}
@@ -198,7 +199,7 @@ func TestHubKeyAndSubmit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	showHubDraft(w, client, &iotahub.Observation{ObservationID: "obs1", Readiness: &iotahub.Readiness{State: "ready"}})
+	showHubDraft(w, client, &iotahub.Observation{ObservationID: "obs1", Readiness: &iotahub.Readiness{State: "ready"}}, "")
 	test.Tap(findButton(t, w.Canvas().Overlays().Top(), "Submit"))
 	select {
 	case path := <-submitted:

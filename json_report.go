@@ -272,6 +272,34 @@ type jsonReportForm struct {
 	noDelayNeeded                           bool // the observer confirmed that no camera delay applies
 }
 
+// texts lists the entries and choices of the form.
+func (f *jsonReportForm) texts() []*string {
+	return []*string{&f.result, &f.date, &f.predictedTime, &f.asteroidNumber, &f.asteroidName,
+		&f.starCatalogue, &f.starNumber, &f.observer1, &f.observer2, &f.email, &f.station,
+		&f.location, &f.latitude, &f.longitude, &f.altitude, &f.datum, &f.aperture, &f.telescope,
+		&f.camera, &f.timeSource, &f.timeDevice, &f.stability, &f.transparency, &f.comments, &f.reviewerComments}
+}
+
+// savedJSONReport is a form as it was filled in by GoPyOTE and as the observer saved it.
+type savedJSONReport struct{ prefilled, saved jsonReportForm }
+
+// jsonReportForms remembers the last saved form of each results folder, so a report can
+// be corrected without typing it again. It lasts until the program closes.
+var jsonReportForms = map[string]savedJSONReport{}
+
+// restore puts back what the observer had changed in the last saved form. Everything
+// else stays as GoPyOTE fills it in now.
+func (f *jsonReportForm) restore(last savedJSONReport) {
+	texts, before, after := f.texts(), last.prefilled.texts(), last.saved.texts()
+	for i := range texts {
+		if *after[i] != *before[i] {
+			*texts[i] = *after[i]
+		}
+	}
+	f.moreObservers = last.saved.moreObservers
+	f.noDelayNeeded = last.saved.noDelayNeeded && sessionAcqDelay == ""
+}
+
 // fillFromLightCurve fills what the event files did not give from the header lines of
 // the light curve. Astrid writes the prediction for the site there, and PyMovie the date.
 func fillFromLightCurve(f *jsonReportForm, header []string) {

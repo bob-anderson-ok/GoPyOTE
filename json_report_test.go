@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -365,5 +366,35 @@ func TestJSONReportFromLightCurveHeader(t *testing.T) {
 	f = prefillJSONReport(&sodisPreFill{lcData: &LightCurveData{SkippedLines: []string{"# date at frame 0: 2010-01-01"}}})
 	if f.date != "" {
 		t.Errorf("a made-up date was used: %s", f.date)
+	}
+}
+
+// A saved form comes back with what the observer changed, and with GoPyOTE's own values
+// where the observer changed nothing.
+func TestJSONReportFormRestore(t *testing.T) {
+	prefilled := jsonReportForm{result: "Positive", date: "2024-01-02", observer1: "Hanna Observer"}
+	saved := prefilled
+	saved.observer1, saved.stability, saved.comments = "Hanna B. Observer", "Steady", "Thin haze"
+	saved.moreObservers, saved.noDelayNeeded = true, true
+
+	setCameraTiming(t, "", "", "", false)
+	form := jsonReportForm{result: "Positive", date: "2024-01-03", observer1: "Hanna Observer"}
+	form.restore(savedJSONReport{prefilled, saved})
+	want := saved
+	want.date = "2024-01-03"
+	if form != want {
+		t.Errorf("form = %+v, want %+v", form, want)
+	}
+
+	setCameraTiming(t, "10", "", "", false) // a delay was entered since
+	form.restore(savedJSONReport{prefilled, saved})
+	if form.noDelayNeeded {
+		t.Error("the form still says that no delay is needed")
+	}
+	if form.restore(savedJSONReport{}); form.observer1 != saved.observer1 {
+		t.Error("a folder without a saved form changed the form")
+	}
+	if texts := reflect.TypeOf(form).NumField() - 2; len(form.texts()) != texts {
+		t.Errorf("texts lists %d of %d fields", len(form.texts()), texts)
 	}
 }
