@@ -136,7 +136,6 @@ func TestHubKeyAndSubmit(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	t.Setenv("IOTA_HUB_BASE_URL", server.URL)
 
 	app := test.NewApp()
 	defer app.Quit()
@@ -144,6 +143,9 @@ func TestHubKeyAndSubmit(t *testing.T) {
 	defer w.Close()
 	w.Resize(windowSizeForTest)
 	prefs := app.Preferences()
+	prefs.SetString(prefHubAPIKey, "the production key")
+	prefs.SetString(prefHubServer, server.URL)
+	keyPref := hubKeyPref(server.URL)
 
 	saved := make(chan bool, 1)
 	showHubConnectDialog(w, prefs, "", func() { saved <- true })
@@ -154,12 +156,12 @@ func TestHubKeyAndSubmit(t *testing.T) {
 		}
 	}
 	entry := findEntry(t, overlay)
-	save := findButton(t, overlay, "Save key")
+	save := findButton(t, overlay, "Save")
 
 	entry.SetText("iotahub_0123456789abcdef_wrong")
 	test.Tap(save)
 	waitFor(t, func() bool { return !save.Disabled() })
-	if prefs.String(prefHubAPIKey) != "" {
+	if prefs.String(keyPref) != "" {
 		t.Fatal("a refused key was saved")
 	}
 	entry.SetText(" " + goodKey + "\n")
@@ -169,11 +171,11 @@ func TestHubKeyAndSubmit(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the key was not saved")
 	}
-	if prefs.String(prefHubAPIKey) != goodKey {
-		t.Errorf("saved key = %q", prefs.String(prefHubAPIKey))
+	if prefs.String(keyPref) != goodKey || prefs.String(prefHubAPIKey) != "the production key" {
+		t.Errorf("saved keys = %q, %q", prefs.String(keyPref), prefs.String(prefHubAPIKey))
 	}
 
-	client, err := newHubClient(goodKey)
+	client, err := newHubClient(server.URL, goodKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,10 +215,9 @@ func TestHubConnect(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	t.Setenv("IOTA_HUB_BASE_URL", server.URL)
 
 	var code string
-	result, err := connectToHub(context.Background(), func(started *iotahub.ConnectStarted) { code = started.UserCode })
+	result, err := connectToHub(context.Background(), server.URL, func(started *iotahub.ConnectStarted) { code = started.UserCode })
 	if err != nil || code != "BCDF-GHJK" || result.APIKey != goodKey || collects != 2 {
 		t.Fatalf("code %q, %d collects, error %v", code, collects, err)
 	}
@@ -227,15 +228,29 @@ func TestHubConnect(t *testing.T) {
 	defer w.Close()
 	w.Resize(windowSizeForTest)
 	saved := make(chan bool, 1)
+	if got := hubServer(app.Preferences()); got != "https://api.iota-hub.com" {
+		t.Errorf("default server = %s", got)
+	}
 	showHubConnectDialog(w, app.Preferences(), "", func() { saved <- true })
+	for _, o := range test.LaidOutObjects(w.Canvas().Overlays().Top()) {
+		if manual, ok := o.(*widget.Accordion); ok {
+			manual.OpenAll()
+		}
+	}
+	for _, o := range test.LaidOutObjects(w.Canvas().Overlays().Top()) {
+		if e, ok := o.(*widget.Entry); ok && e.Text == iotahub.DefaultBaseURL {
+			e.SetText(" " + server.URL + "/ ")
+		}
+	}
 	test.Tap(findButton(t, w.Canvas().Overlays().Top(), "Connect in the browser"))
 	select {
 	case <-saved:
 	case <-time.After(5 * time.Second):
 		t.Fatal("not connected")
 	}
-	if app.Preferences().String(prefHubAPIKey) != goodKey {
-		t.Error("the key was not saved")
+	if app.Preferences().String(hubKeyPref(server.URL)) != goodKey || hubServer(app.Preferences()) != server.URL ||
+		app.Preferences().String(prefHubAPIKey) != "" {
+		t.Error("the key or server was not saved")
 	}
 
 	folder := t.TempDir()
