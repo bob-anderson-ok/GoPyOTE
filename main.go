@@ -1562,6 +1562,7 @@ func main() {
 				fmt.Printf("Warning: could not create log file: %v\n", err)
 			}
 			logAction(fmt.Sprintf("Loaded CSV with %d columns and %d data points", len(data.Columns), len(data.TimeValues)))
+			logCSVHeader(data.SkippedLines)
 
 			// Check the -RESULTS folder for prior run artifacts (.occparams, .site, targetImage16bit.png).
 			// If all three are present, restore the state so the Fit tab can be used immediately.
