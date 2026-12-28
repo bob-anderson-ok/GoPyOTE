@@ -110,16 +110,35 @@ func connectToHub(ctx context.Context, server string, show func(*iotahub.Connect
 	}
 }
 
-// hubUploadFiles lists the files of an observation. The Hub takes the log as .txt.
-func hubUploadFiles(folder, lightCurvePath string) []iotahub.File {
+// hubMaxApertureBytes is the Hub's size limit for an aperture record.
+const hubMaxApertureBytes = 500 << 20
+
+// hubUploadFiles lists the files of an observation, under the name of its report. The
+// log and the aperture record (PyMovie's .pymovie or Tangra's .lc, saved with the light
+// curve) are left out if there are none.
+func hubUploadFiles(folder, reportPath, lightCurvePath string) []iotahub.File {
+	stem := strings.TrimSuffix(filepath.Base(reportPath), filepath.Ext(reportPath))
 	files := []iotahub.File{
-		{Slot: iotahub.SlotReport, Path: filepath.Join(folder, jsonReportFileName)},
-		{Slot: iotahub.SlotLightcurve, Path: lightCurvePath},
+		{Slot: iotahub.SlotReport, Path: reportPath},
+		{Slot: iotahub.SlotLightcurve, Path: lightCurvePath, Name: stem + ".csv"},
 	}
 	name := strings.TrimSuffix(filepath.Base(lightCurvePath), filepath.Ext(lightCurvePath))
 	logPath := filepath.Join(folder, name+".log")
 	if _, err := os.Stat(logPath); err == nil {
-		files = append(files, iotahub.File{Slot: iotahub.SlotLog, Path: logPath, Name: name + "_log.txt"})
+		files = append(files, iotahub.File{Slot: iotahub.SlotLog, Path: logPath, Name: stem + ".pyote_log.txt"})
+	}
+	beside := filepath.Join(filepath.Dir(lightCurvePath), name)
+	for _, path := range []string{beside + ".pymovie", lightCurvePath + ".pymovie", beside + ".lc"} {
+		info, err := os.Stat(path)
+		if err != nil || info.IsDir() || info.Size() == 0 {
+			continue
+		}
+		if info.Size() > hubMaxApertureBytes {
+			logAction("Not uploaded, larger than 500 MB: " + path)
+			continue
+		}
+		files = append(files, iotahub.File{Slot: iotahub.SlotApertureRecord, Path: path, Name: stem + filepath.Ext(path)})
+		break
 	}
 	return files
 }
@@ -127,8 +146,10 @@ func hubUploadFiles(folder, lightCurvePath string) []iotahub.File {
 // uploadToHub uploads the files and waits for the Hub's checks. It never submits. With
 // the id of an earlier draft it replaces the files there, unless that draft is gone.
 func uploadToHub(ctx context.Context, hub hubAPI, draftID string, files []iotahub.File, progress iotahub.Progress) (*iotahub.Observation, error) {
+	var draft *iotahub.Observation
 	if draftID != "" {
-		draft, err := hub.GetObservation(ctx, draftID)
+		var err error
+		draft, err = hub.GetObservation(ctx, draftID)
 		var hubError *iotahub.Error
 		switch {
 		case errors.As(err, &hubError) && hubError.Status == 404:
@@ -147,12 +168,31 @@ func uploadToHub(ctx context.Context, hub hubAPI, draftID string, files []iotahu
 		return result.Observation, nil
 	}
 	for _, file := range files {
+		if file.Slot == iotahub.SlotApertureRecord && sameSize(file.Path, draft.Files[file.Slot]) {
+			continue // large, and PyMovie writes it once
+		}
 		progress("Uploading " + filepath.Base(file.Path) + "...")
 		if _, err := hub.ReplaceFile(ctx, draftID, file); err != nil {
 			return nil, err
 		}
 	}
 	return hub.WaitForChecks(ctx, draftID, 0, progress)
+}
+
+// sameSize says whether the Hub's file has the size of the one at path.
+func sameSize(path string, uploaded *iotahub.FileVersion) bool {
+	info, err := os.Stat(path)
+	return err == nil && uploaded != nil && info.Size() == uploaded.SizeBytes
+}
+
+// hubEventInDoubt says whether the Hub found an Occult Watcher event that disagrees
+// with the report, or several that fit it.
+func hubEventInDoubt(draft *iotahub.Observation) bool {
+	if !iotahub.OWCUnresolved(draft) {
+		return false
+	}
+	status := draft.OWC.Resolution.Status
+	return status == "mismatch" || status == "ambiguous"
 }
 
 // hubDraftReady says whether the Hub would accept the draft's submission.
@@ -165,6 +205,7 @@ var hubSlots = []struct{ slot, label string }{
 	{iotahub.SlotReport, "Report"},
 	{iotahub.SlotLightcurve, "Light curve"},
 	{iotahub.SlotLog, "Log"},
+	{iotahub.SlotApertureRecord, "Aperture record"},
 }
 
 // hubText is a wrapped label in the given size.
@@ -199,14 +240,23 @@ func hubDraftView(draft *iotahub.Observation) fyne.CanvasObject {
 	}
 	plain := theme.Color(theme.ColorNameInputBackground)
 
-	if hubDraftReady(draft) {
+	switch {
+	case draft.SubmissionStatus == "submitted":
 		view.Add(hubPanel(theme.NewSuccessThemedResource(theme.ConfirmIcon()), hubTint(theme.ColorNameSuccess),
-			hubText("Ready to submit", theme.SizeNameSubHeadingText, true),
-			hubText("Uploaded to IOTA Hub as a draft.", theme.SizeNameText, false)))
-	} else {
+			hubText("Submitted", theme.SizeNameSubHeadingText, true),
+			hubText("The observation was submitted to IOTA Hub.", theme.SizeNameText, false)))
+	case hubDraftReady(draft):
+		text := "Saved on IOTA Hub as a draft. Submit it here or on IOTA Hub."
+		if hubEventInDoubt(draft) {
+			text = "Saved on IOTA Hub as a draft. Check the Occult Watcher event below, then submit it here or on IOTA Hub."
+		}
+		view.Add(hubPanel(theme.InfoIcon(), hubTint(theme.ColorNamePrimary),
+			hubText("Draft, not submitted yet", theme.SizeNameSubHeadingText, true),
+			hubText(text, theme.SizeNameText, false)))
+	default:
 		view.Add(hubPanel(theme.NewWarningThemedResource(theme.WarningIcon()), hubTint(theme.ColorNameWarning),
-			hubText("Needs attention", theme.SizeNameSubHeadingText, true),
-			hubText("Uploaded to IOTA Hub as a draft. Correct the report and upload it again, or finish the draft on IOTA Hub.",
+			hubText("Draft, needs attention", theme.SizeNameSubHeadingText, true),
+			hubText("Saved on IOTA Hub as a draft, not submitted. Correct the report and upload it again, or finish the draft on IOTA Hub.",
 				theme.SizeNameText, false)))
 	}
 
@@ -244,7 +294,7 @@ func hubDraftView(draft *iotahub.Observation) fyne.CanvasObject {
 		value := widget.NewLabel(name)
 		value.Truncation = fyne.TextTruncateEllipsis
 		value.Importance = importance
-		title := container.NewGridWrap(fyne.NewSize(110, widget.NewLabel(label).MinSize().Height), widget.NewLabel(label))
+		title := container.NewGridWrap(fyne.NewSize(130, widget.NewLabel(label).MinSize().Height), widget.NewLabel(label))
 		files.Add(container.NewBorder(nil, nil, container.NewHBox(widget.NewIcon(icon), title), nil, value))
 	}
 	for _, s := range hubSlots {
@@ -273,6 +323,9 @@ func hubDraftView(draft *iotahub.Observation) fyne.CanvasObject {
 		}
 		content = append(content, hubText("Optional. It can be linked on IOTA Hub.", theme.SizeNameText, false))
 		view.Add(hubPanel(theme.InfoIcon(), plain, content...))
+	} else if draft.OWC != nil && draft.OWC.OWCEventID != "" {
+		view.Add(hubPanel(theme.NewSuccessThemedResource(theme.ConfirmIcon()), plain,
+			hubText("Linked to its Occult Watcher event", theme.SizeNameText, true)))
 	}
 	if skipped := iotahub.SkippedChecks(draft); len(skipped) > 0 {
 		list := container.New(layout.NewCustomPaddedVBoxLayout(-8))
@@ -450,11 +503,11 @@ func showHubConnectDialog(w fyne.Window, prefs fyne.Preferences, note string, on
 
 // showHubUpload uploads the saved report with its light curve and log, connecting
 // to the Hub first if needed.
-func showHubUpload(w fyne.Window, prefs fyne.Preferences, folder, lightCurvePath string) {
+func showHubUpload(w fyne.Window, prefs fyne.Preferences, folder, reportPath, lightCurvePath string) {
 	server := hubServer(prefs)
 	key := prefs.String(hubKeyPref(server))
 	if key == "" {
-		showHubConnectDialog(w, prefs, "", func() { showHubUpload(w, prefs, folder, lightCurvePath) })
+		showHubConnectDialog(w, prefs, "", func() { showHubUpload(w, prefs, folder, reportPath, lightCurvePath) })
 		return
 	}
 	client, err := newHubClient(server, key)
@@ -473,7 +526,7 @@ func showHubUpload(w fyne.Window, prefs fyne.Preferences, folder, lightCurvePath
 
 	remembered := hubDraftKey{server, folder}
 	draftID := hubDrafts[remembered]
-	files := hubUploadFiles(folder, lightCurvePath)
+	files := hubUploadFiles(folder, reportPath, lightCurvePath)
 	logAction("Uploading to IOTA Hub")
 	go func() {
 		draft, err := uploadToHub(ctx, client, draftID, files, func(message string) {
@@ -492,7 +545,7 @@ func showHubUpload(w fyne.Window, prefs fyne.Preferences, folder, lightCurvePath
 			case hubError != nil && hubError.Status == 401: // the key expired or was revoked
 				logAction(fmt.Sprintf("IOTA Hub refused the key: %v", err))
 				showHubConnectDialog(w, prefs, "IOTA Hub no longer accepts this computer's key. Connect again to continue the upload.",
-					func() { showHubUpload(w, prefs, folder, lightCurvePath) })
+					func() { showHubUpload(w, prefs, folder, reportPath, lightCurvePath) })
 			case err != nil:
 				logAction(fmt.Sprintf("IOTA Hub upload failed: %v", err))
 				dialog.ShowError(fmt.Errorf("the upload to IOTA Hub failed: %w", err), w)
@@ -505,7 +558,7 @@ func showHubUpload(w fyne.Window, prefs fyne.Preferences, folder, lightCurvePath
 	}()
 }
 
-// showHubDraft shows an uploaded draft and lets the observer submit it.
+// showHubDraft shows an uploaded observation, and lets the observer submit a draft.
 func showHubDraft(w fyne.Window, client *iotahub.Client, draft *iotahub.Observation) {
 	var dlg dialog.Dialog
 	buttons := container.NewHBox(layout.NewSpacer(), widget.NewButton("Close", func() { dlg.Hide() }))
@@ -516,12 +569,12 @@ func showHubDraft(w fyne.Window, client *iotahub.Client, draft *iotahub.Observat
 			}
 		}))
 	}
-	if hubDraftReady(draft) {
+	if draft.SubmissionStatus != "submitted" && hubDraftReady(draft) {
 		var submitBtn *widget.Button
 		submitBtn = widget.NewButton("Submit", func() {
 			submitBtn.Disable()
 			go func() {
-				_, err := client.SubmitDraft(context.Background(), draft.ObservationID,
+				submitted, err := client.SubmitDraft(context.Background(), draft.ObservationID,
 					iotahub.SubmitRequest{Version: draft.Version}, iotahub.NewIdempotencyKey())
 				fyne.Do(func() {
 					if err != nil {
@@ -531,7 +584,7 @@ func showHubDraft(w fyne.Window, client *iotahub.Client, draft *iotahub.Observat
 					}
 					logAction("Submitted to IOTA Hub")
 					dlg.Hide()
-					dialog.ShowInformation("IOTA Hub", "The observation is submitted.", w)
+					showHubDraft(w, client, submitted)
 				})
 			}()
 		})

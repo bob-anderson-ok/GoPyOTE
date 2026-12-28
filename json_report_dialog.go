@@ -154,12 +154,15 @@ func showJSONReportDialog(w fyne.Window, prefs fyne.Preferences, fill *sodisPreF
 			dialog.ShowInformation("The report is not complete", "- "+strings.Join(problems, "\n- "), w)
 			return "", false
 		}
+		if report.OptionalData.LightCurve != nil {
+			report.OptionalData.LightCurve.File = hubFileStem(report) + ".csv" // its name on the Hub
+		}
 		data, err := encodeJSONReport(report)
 		if err != nil {
 			dialog.ShowError(fmt.Errorf("error making the IOTA Hub report: %w", err), w)
 			return "", false
 		}
-		savePath = filepath.Join(resultsFolder, jsonReportFileName)
+		savePath = filepath.Join(resultsFolder, hubFileStem(report)+".json")
 		if err := os.WriteFile(savePath, data, 0644); err != nil {
 			dialog.ShowError(fmt.Errorf("error writing the IOTA Hub report: %w", err), w)
 			return "", false
@@ -177,9 +180,9 @@ func showJSONReportDialog(w fyne.Window, prefs fyne.Preferences, fill *sodisPreF
 		}
 	})
 	uploadBtn := widget.NewButton("Save and upload", func() {
-		if _, ok := save(); ok {
+		if savePath, ok := save(); ok {
 			dlg.Hide()
-			showHubUpload(w, prefs, resultsFolder, fill.lcData.SourceFilePath)
+			showHubUpload(w, prefs, resultsFolder, savePath, fill.lcData.SourceFilePath)
 		}
 	})
 	uploadBtn.Importance = widget.HighImportance

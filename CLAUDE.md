@@ -67,7 +67,7 @@ When a CSV file is opened, a `-RESULTS` folder is created in `appDir` (e.g., ope
 - `searchRange.png` — observation path search range preview
 - `peakNCCvsPathOffset.png` — peak NCC vs path offset plot
 - `baselineNoiseHistogram.png` — baseline noise histogram
-- `IOTA-HUB-REPORT.json` — JSON report for IOTA Hub
+- `YYYYMMDD_<number>_<Name>_<Surname>_<POS|NEG>.json` — JSON report for IOTA Hub
 - VizieR `.dat` file copies
 
 ## Key Dependencies

@@ -256,7 +256,7 @@ func TestJSONReportDialog(t *testing.T) {
 	saved := false
 	showJSONReportDialog(w, app.Preferences(), fill, func() { saved = true })
 	overlay := w.Canvas().Overlays().Top()
-	path := filepath.Join(resultsFolder, jsonReportFileName)
+	path := filepath.Join(resultsFolder, "20260311_2731_Cucula_Observer_POS.json")
 
 	test.Tap(findButton(t, overlay, "Save"))
 	if _, err := os.Stat(path); err == nil || saved {
@@ -326,4 +326,44 @@ func findSelects(root fyne.CanvasObject) (found []*widget.Select) {
 		}
 	}
 	return found
+}
+
+func TestHubFileStem(t *testing.T) {
+	number := func(n int) *int { return &n }
+	for want, c := range map[string]struct {
+		number                          *int
+		name, observer, station, result string
+	}{
+		"20240102_428_Monachia_Simpson_POS":   {number(428), "Monachia", "Mark Simpson", "Home", "Positive"},
+		"20240102_428_Monachia_Simpson_2_NEG": {number(428), "Monachia", "Mark Simpson", "2", "Negative"},
+		"20240102_55555_2000_YP70_Dunham_POS": {number(55555), "2000 YP70", "David Dunham Jr.", "", "Positive"},
+		"20240102_2024_AB1_SmithJones_POS":    {nil, "2024 AB1", "A. Smith-Jones", "", "Positive"},
+		"20240102_1_a_b_Müller_POS":           {number(1), "a/../b", "Jörg Müller", "", "Positive"},
+	} {
+		r := &jsonReport{}
+		r.ReportData.Event.Date, r.ReportData.Result = "2024-01-02", c.result
+		r.ReportData.Asteroid.Number, r.ReportData.Asteroid.Name = c.number, c.name
+		r.ReportData.Observers.Names = []string{c.observer}
+		r.OptionalData.Submission.Station = c.station
+		if got := hubFileStem(r); got != want {
+			t.Errorf("stem = %s, want %s", got, want)
+		}
+	}
+}
+
+// Without event files the light curve's own header gives the prediction.
+func TestJSONReportFromLightCurveHeader(t *testing.T) {
+	header := []string{"# date at frame 0: 2024-01-02", "#OCCULTATION-PREDICTED-CENTER-TIME: 2024-01-02T03:12:05", "#OCCULTATION-STAR: UCAC4 499-001238"}
+	f := prefillJSONReport(&sodisPreFill{occTitle: "(428) Monachia", lcData: &LightCurveData{SkippedLines: header}})
+	if f.date != "2024-01-02" || f.predictedTime != "03:12:05" || f.starCatalogue != "UCAC4" || f.starNumber != "499-001238" {
+		t.Errorf("form = %+v", f)
+	}
+	f = prefillJSONReport(&sodisPreFill{occelmntXml: testOccelmnt, detailsEventTimeUT: "11 Mar 2026 23:59:30", lcData: &LightCurveData{SkippedLines: header}})
+	if f.date != "2026-03-11" || f.predictedTime != "23:59:30" || f.starNumber != "361-172758" {
+		t.Errorf("the event files must come first: %+v", f)
+	}
+	f = prefillJSONReport(&sodisPreFill{lcData: &LightCurveData{SkippedLines: []string{"# date at frame 0: 2010-01-01"}}})
+	if f.date != "" {
+		t.Errorf("a made-up date was used: %s", f.date)
+	}
 }

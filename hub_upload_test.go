@@ -48,8 +48,21 @@ func TestHubUpload(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(folder, "curve.log"), []byte("log"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	files := hubUploadFiles(folder, filepath.Join("obs", "curve.csv"))
-	if len(files) != 3 || files[2].Slot != iotahub.SlotLog || files[2].Name != "curve_log.txt" {
+	report := filepath.Join(folder, "20240102_428_Monachia_Simpson_POS.json")
+	obs := t.TempDir()
+	files := hubUploadFiles(folder, report, filepath.Join(obs, "curve.csv"))
+	if len(files) != 3 || files[1].Name != "20240102_428_Monachia_Simpson_POS.csv" ||
+		files[2].Slot != iotahub.SlotLog || files[2].Name != "20240102_428_Monachia_Simpson_POS.pyote_log.txt" {
+		t.Fatalf("files = %+v", files)
+	}
+	for _, name := range []string{"curve.lc", "other.pymovie", "curve.pymovie"} {
+		if err := os.WriteFile(filepath.Join(obs, name), []byte("record"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files = hubUploadFiles(folder, report, filepath.Join(obs, "curve.csv"))
+	if len(files) != 4 || files[3].Slot != iotahub.SlotApertureRecord || filepath.Base(files[3].Path) != "curve.pymovie" ||
+		files[3].Name != "20240102_428_Monachia_Simpson_POS.pymovie" {
 		t.Fatalf("files = %+v", files)
 	}
 	quiet := func(string) {}
@@ -63,7 +76,7 @@ func TestHubUpload(t *testing.T) {
 		"deleted draft": {"old", &fakeHub{getErr: &iotahub.Error{Status: 404}}},
 	} {
 		draft, err := uploadToHub(ctx, c.hub, c.draftID, files, quiet)
-		if err != nil || draft.ObservationID != "new" || len(c.hub.created) != 3 {
+		if err != nil || draft.ObservationID != "new" || len(c.hub.created) != 4 {
 			t.Errorf("%s: draft %+v, error %v", name, draft, err)
 		}
 		if !c.hub.options.NoSubmit {
@@ -74,8 +87,14 @@ func TestHubUpload(t *testing.T) {
 	again := &fakeHub{draft: &iotahub.Observation{SubmissionStatus: "draft"}}
 	draft, err := uploadToHub(ctx, again, "old", files, quiet)
 	if err != nil || draft.ObservationID != "old" || again.created != nil ||
-		strings.Join(again.replaced, " ") != "old/report old/lightcurve old/log" {
+		strings.Join(again.replaced, " ") != "old/report old/lightcurve old/log old/aperture_record" {
 		t.Errorf("second upload: draft %+v, replaced %v, error %v", draft, again.replaced, err)
+	}
+
+	again = &fakeHub{draft: &iotahub.Observation{SubmissionStatus: "draft",
+		Files: map[string]*iotahub.FileVersion{"aperture_record": {SizeBytes: 6}}}}
+	if _, err := uploadToHub(ctx, again, "old", files, quiet); err != nil || len(again.replaced) != 3 {
+		t.Errorf("the same aperture record was uploaded again: %v, error %v", again.replaced, err)
 	}
 
 	submitted := &fakeHub{draft: &iotahub.Observation{SubmissionStatus: "submitted"}}
@@ -107,13 +126,13 @@ func TestHubDraftView(t *testing.T) {
 		}
 	}
 	text := strings.Join(shown, "|")
-	for _, want := range []string{"Needs attention", "Near predicted time|Wrong date.|Correct it.", "report.json", "Missing|Log",
+	for _, want := range []string{"Draft, needs attention", "Near predicted time|Wrong date.|Correct it.", "report.json", "Missing|Log",
 		"Missing|observer_email", "No event found.", "2 checks did not run"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("%q is missing from %s", want, text)
 		}
 	}
-	if strings.Contains(text, "Settled.") || strings.Contains(text, "Ready to submit") {
+	if strings.Contains(text, "Settled.") || strings.Contains(text, "Linked to its") {
 		t.Errorf("text = %s", text)
 	}
 }
@@ -130,7 +149,7 @@ func TestHubKeyAndSubmit(t *testing.T) {
 			_, _ = rw.Write([]byte(`{"code":"unknown_api_key","message":"Unknown key"}`))
 		case r.Method == http.MethodPost:
 			submitted <- r.URL.Path
-			_, _ = rw.Write([]byte(`{"observation_id":"obs1","submission_status":"submitted"}`))
+			_, _ = rw.Write([]byte(`{"observation_id":"obs1","created_at":"2026-12-27T00:00:00Z","updated_at":"2026-12-27T00:00:00Z","submission_status":"submitted","web_url":"https://hub.example.org/observations/obs1"}`))
 		default:
 			_, _ = rw.Write([]byte(`{"observations":[]}`))
 		}
@@ -189,6 +208,23 @@ func TestHubKeyAndSubmit(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("not submitted")
 	}
+	waitFor(t, func() bool {
+		top := w.Canvas().Overlays().Top()
+		if top == nil {
+			return false
+		}
+		submitted, open, submit := false, false, false
+		for _, o := range test.LaidOutObjects(top) {
+			switch o := o.(type) {
+			case *widget.Label:
+				submitted = submitted || o.Text == "Submitted"
+			case *widget.Button:
+				open = open || o.Text == "Open on IOTA Hub"
+				submit = submit || o.Text == "Submit"
+			}
+		}
+		return submitted && open && !submit
+	})
 }
 
 // Connecting shows the Hub's code, waits for the approval and saves the key. An upload
@@ -254,12 +290,12 @@ func TestHubConnect(t *testing.T) {
 	}
 
 	folder := t.TempDir()
-	for _, name := range []string{jsonReportFileName, "curve.csv"} {
+	for _, name := range []string{"report.json", "curve.csv"} {
 		if err := os.WriteFile(filepath.Join(folder, name), []byte("x"), 0644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	showHubUpload(w, app.Preferences(), folder, filepath.Join(folder, "curve.csv"))
+	showHubUpload(w, app.Preferences(), folder, filepath.Join(folder, "report.json"), filepath.Join(folder, "curve.csv"))
 	waitFor(t, func() bool {
 		top := w.Canvas().Overlays().Top()
 		if top == nil {

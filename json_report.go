@@ -10,14 +10,47 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // This file builds the JSON occultation report that IOTA Hub accepts. The format is
 // Hristo Pavlov's: http://www.hristopavlov.net/json-report-format.html
 // The dialog that fills it in is in json_report_dialog.go.
 
-// jsonReportFileName is the name of the report written to the results folder.
-const jsonReportFileName = "IOTA-HUB-REPORT.json"
+// hubFileStem is the IOTA Hub's standard name for an observation's files, without
+// the ending: 20240102_428_Monachia_Simpson_POS, with a numeric station before the
+// result. The Hub does not rename the files of a JSON report itself.
+func hubFileStem(r *jsonReport) string {
+	clean := func(s, joint string) string {
+		return strings.Join(strings.FieldsFunc(s, func(c rune) bool {
+			return !unicode.IsLetter(c) && !unicode.IsDigit(c) && c != '-'
+		}), joint)
+	}
+	d := &r.ReportData
+	parts := []string{strings.ReplaceAll(d.Event.Date, "-", "")}
+	if d.Asteroid.Number != nil {
+		parts = append(parts, strconv.Itoa(*d.Asteroid.Number))
+	}
+	parts = append(parts, clean(d.Asteroid.Name, "_"))
+	if words := strings.Fields(d.Observers.Names[0]); len(words) > 0 {
+		last := words[len(words)-1]
+		switch strings.ToLower(strings.Trim(last, ".,")) {
+		case "jr", "sr", "ii", "iii", "iv":
+			if len(words) > 1 {
+				last = words[len(words)-2]
+			}
+		}
+		parts = append(parts, strings.ReplaceAll(clean(last, ""), "-", ""))
+	}
+	if n, err := strconv.Atoi(r.OptionalData.Submission.Station); err == nil && n > 0 && n < 10000 {
+		parts = append(parts, strconv.Itoa(n))
+	}
+	result := "NEG"
+	if d.Result == "Positive" {
+		result = "POS"
+	}
+	return strings.Join(append(parts, result), "_")
+}
 
 type jsonReport struct {
 	ReportData   jsonReportData   `json:"reportData"`
@@ -239,6 +272,32 @@ type jsonReportForm struct {
 	noDelayNeeded                           bool // the observer confirmed that no camera delay applies
 }
 
+// fillFromLightCurve fills what the event files did not give from the header lines of
+// the light curve. Astrid writes the prediction for the site there, and PyMovie the date.
+func fillFromLightCurve(f *jsonReportForm, header []string) {
+	lines := map[string]string{}
+	for _, line := range header {
+		if key, value, ok := strings.Cut(strings.TrimLeft(line, "# "), ":"); ok {
+			lines[strings.TrimSpace(key)] = strings.TrimSpace(value)
+		}
+	}
+	if f.starNumber == "" {
+		f.starCatalogue, f.starNumber = splitStarName(lines["OCCULTATION-STAR"])
+	}
+	if t, err := time.Parse("2006-01-02T15:04:05", lines["OCCULTATION-PREDICTED-CENTER-TIME"]); err == nil {
+		if f.date == "" {
+			f.date = t.Format(time.DateOnly)
+		}
+		if f.date == t.Format(time.DateOnly) {
+			f.predictedTime = t.Format(time.TimeOnly)
+		}
+	}
+	// A recorder without a date writes a made-up one, such as 2010-01-01.
+	if d, err := time.Parse(time.DateOnly, lines["date at frame 0"]); err == nil && f.date == "" && d.YearDay() != 1 {
+		f.date = d.Format(time.DateOnly)
+	}
+}
+
 // prefillJSONReport fills the form from what GoPyOTE already knows. Whatever it
 // doesn't know stays empty for the observer to fill in.
 func prefillJSONReport(fill *sodisPreFill) jsonReportForm {
@@ -258,6 +317,9 @@ func prefillJSONReport(fill *sodisPreFill) jsonReportForm {
 				f.date = d.Format(time.DateOnly)
 			}
 		}
+	}
+	if fill.lcData != nil {
+		fillFromLightCurve(&f, fill.lcData.SkippedLines)
 	}
 	if t, err := time.Parse("2 Jan 2006 15:04:05", fill.detailsEventTimeUT); err == nil {
 		f.date = t.Format(time.DateOnly)
