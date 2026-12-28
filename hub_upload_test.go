@@ -295,3 +295,15 @@ func findEntry(t *testing.T, root fyne.CanvasObject) *widget.Entry {
 	t.Fatal("no entry")
 	return nil
 }
+
+func TestHubPage(t *testing.T) {
+	for address, ok := range map[string]bool{
+		"https://iota-hub.com/connect?request=1": true, "http://localhost:4321/connect": true, "http://127.0.0.1:1/x": true,
+		"": false, "/connect": false, "http://iota-hub.com/connect": false, "file:///C:/Windows/calc.exe": false,
+		"file://server/share/a.exe": false, "ms-settings:about": false, "https:///x": false,
+	} {
+		if _, err := hubPage(address); (err == nil) != ok {
+			t.Errorf("hubPage(%q) error = %v", address, err)
+		}
+	}
+}

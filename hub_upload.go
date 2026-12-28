@@ -29,7 +29,9 @@ const (
 
 // hubDrafts remembers the draft each results folder was uploaded to, so a corrected
 // report goes to the same draft. It lasts until the program closes.
-var hubDrafts = map[string]string{}
+var hubDrafts = map[hubDraftKey]string{}
+
+type hubDraftKey struct{ server, folder string }
 
 // hubAPI is the part of the IOTA Hub client that an upload uses.
 type hubAPI interface {
@@ -58,6 +60,21 @@ func hubOptions(server string) []iotahub.Option {
 	return []iotahub.Option{iotahub.WithUserAgent("GoPyOTE/" + Version), iotahub.WithBaseURL(server)}
 }
 
+// hubPage parses the address of a page that the server sent. Only web pages are
+// opened: https, or http on this computer.
+func hubPage(address string) (*url.URL, error) {
+	page, err := url.Parse(address)
+	if err != nil || page.Hostname() == "" {
+		return nil, fmt.Errorf("the server sent an address that is not a web page: %q", address)
+	}
+	host := page.Hostname()
+	local := host == "localhost" || host == "127.0.0.1" || host == "::1"
+	if page.Scheme != "https" && (page.Scheme != "http" || !local) {
+		return nil, fmt.Errorf("the server sent an address that is not a web page: %q", address)
+	}
+	return page, nil
+}
+
 // newHubClient makes a client for the key.
 func newHubClient(server, key string) (*iotahub.Client, error) {
 	return iotahub.New(key, hubOptions(server)...)
@@ -72,6 +89,9 @@ func connectToHub(ctx context.Context, server string, show func(*iotahub.Connect
 	}
 	started, err := client.KeyExchangeConnectStart(ctx, "gopyote")
 	if err != nil {
+		return nil, err
+	}
+	if _, err := hubPage(started.VerificationURL); err != nil {
 		return nil, err
 	}
 	show(started)
@@ -328,7 +348,7 @@ func showHubConnectDialog(w fyne.Window, prefs fyne.Preferences, note string, on
 			result, err := connectToHub(ctx, server, func(started *iotahub.ConnectStarted) {
 				fyne.Do(func() {
 					code.SetText(started.UserCode)
-					if address, err := url.Parse(started.VerificationURL); err == nil {
+					if address, err := hubPage(started.VerificationURL); err == nil {
 						page.SetURL(address)
 						_ = fyne.CurrentApp().OpenURL(address) // the link is there if this fails
 					}
@@ -451,7 +471,8 @@ func showHubUpload(w fyne.Window, prefs fyne.Preferences, folder, lightCurvePath
 	busy.Resize(fyne.NewSize(450, 160))
 	busy.Show()
 
-	draftID := hubDrafts[folder]
+	remembered := hubDraftKey{server, folder}
+	draftID := hubDrafts[remembered]
 	files := hubUploadFiles(folder, lightCurvePath)
 	logAction("Uploading to IOTA Hub")
 	go func() {
@@ -463,7 +484,7 @@ func showHubUpload(w fyne.Window, prefs fyne.Preferences, folder, lightCurvePath
 			busy.Hide()
 			var hubError *iotahub.Error
 			if errors.As(err, &hubError) && hubError.ObservationID() != "" {
-				hubDrafts[folder] = hubError.ObservationID() // the next upload completes it
+				hubDrafts[remembered] = hubError.ObservationID() // the next upload completes it
 			}
 			switch {
 			case canceled:
@@ -476,7 +497,7 @@ func showHubUpload(w fyne.Window, prefs fyne.Preferences, folder, lightCurvePath
 				logAction(fmt.Sprintf("IOTA Hub upload failed: %v", err))
 				dialog.ShowError(fmt.Errorf("the upload to IOTA Hub failed: %w", err), w)
 			default:
-				hubDrafts[folder] = draft.ObservationID
+				hubDrafts[remembered] = draft.ObservationID
 				logAction("Uploaded to IOTA Hub: " + draft.WebURL)
 				showHubDraft(w, client, draft)
 			}
@@ -488,7 +509,7 @@ func showHubUpload(w fyne.Window, prefs fyne.Preferences, folder, lightCurvePath
 func showHubDraft(w fyne.Window, client *iotahub.Client, draft *iotahub.Observation) {
 	var dlg dialog.Dialog
 	buttons := container.NewHBox(layout.NewSpacer(), widget.NewButton("Close", func() { dlg.Hide() }))
-	if page, err := url.Parse(draft.WebURL); err == nil && draft.WebURL != "" {
+	if page, err := hubPage(draft.WebURL); err == nil {
 		buttons.Add(widget.NewButtonWithIcon("Open on IOTA Hub", theme.ComputerIcon(), func() {
 			if err := fyne.CurrentApp().OpenURL(page); err != nil {
 				dialog.ShowError(err, w)
