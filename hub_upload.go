@@ -128,7 +128,7 @@ func hubUploadFiles(folder, reportPath, lightCurvePath string) []iotahub.File {
 		files = append(files, iotahub.File{Slot: iotahub.SlotLog, Path: logPath, Name: stem + ".pyote_log.txt"})
 	}
 	beside := filepath.Join(filepath.Dir(lightCurvePath), name)
-	for _, path := range []string{beside + ".pymovie", lightCurvePath + ".pymovie", beside + ".lc"} {
+	for _, path := range []string{beside + ".pymovie", beside + ".lc"} {
 		info, err := os.Stat(path)
 		if err != nil || info.IsDir() || info.Size() == 0 {
 			continue
