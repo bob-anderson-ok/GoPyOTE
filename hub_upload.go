@@ -288,8 +288,8 @@ func hubTint(name fyne.ThemeColorName) color.Color {
 }
 
 // hubDraftView shows the draft and what the Hub's checks found. apertureNote says why
-// no aperture record was uploaded.
-func hubDraftView(draft *iotahub.Observation, apertureNote string) fyne.CanvasObject {
+// no aperture record was uploaded, updated that a submitted observation got new files.
+func hubDraftView(draft *iotahub.Observation, apertureNote string, updated bool) fyne.CanvasObject {
 	view := container.NewVBox()
 	section := func(title string) {
 		view.Add(hubText(title, theme.SizeNameText, true))
@@ -297,7 +297,7 @@ func hubDraftView(draft *iotahub.Observation, apertureNote string) fyne.CanvasOb
 	plain := theme.Color(theme.ColorNameInputBackground)
 
 	switch {
-	case draft.Status == "amended":
+	case updated:
 		view.Add(hubPanel(theme.NewSuccessThemedResource(theme.ConfirmIcon()), hubTint(theme.ColorNameSuccess),
 			hubText("Submission updated", theme.SizeNameSubHeadingText, true),
 			hubText("The submitted observation on IOTA Hub now has these files.", theme.SizeNameText, false)))
@@ -639,7 +639,7 @@ func showHubUploadTo(w fyne.Window, prefs fyne.Preferences, folder, reportPath, 
 			default:
 				hubDrafts[remembered] = draft.ObservationID
 				logAction("Uploaded to IOTA Hub: " + draft.WebURL)
-				showHubDraft(w, client, draft, apertureNote)
+				showHubDraft(w, client, draft, apertureNote, draft.SubmissionStatus == "submitted")
 			}
 		})
 	}()
@@ -685,7 +685,8 @@ func showHubMatch(w fyne.Window, match *iotahub.CheckObservation, upload func(id
 }
 
 // showHubDraft shows an uploaded observation, and lets the observer submit a draft.
-func showHubDraft(w fyne.Window, client *iotahub.Client, draft *iotahub.Observation, apertureNote string) {
+// updated says that the upload changed a submitted one.
+func showHubDraft(w fyne.Window, client *iotahub.Client, draft *iotahub.Observation, apertureNote string, updated bool) {
 	var dlg dialog.Dialog
 	buttons := container.NewHBox(layout.NewSpacer(), widget.NewButton("Close", func() { dlg.Hide() }))
 	if page, err := hubPage(draft.WebURL); err == nil {
@@ -710,7 +711,7 @@ func showHubDraft(w fyne.Window, client *iotahub.Client, draft *iotahub.Observat
 					}
 					logAction("Submitted to IOTA Hub")
 					dlg.Hide()
-					showHubDraft(w, client, submitted, "")
+					showHubDraft(w, client, submitted, "", false)
 				})
 			}()
 		})
@@ -718,7 +719,7 @@ func showHubDraft(w fyne.Window, client *iotahub.Client, draft *iotahub.Observat
 		buttons.Add(submitBtn)
 	}
 	dlg = dialog.NewCustomWithoutButtons(hubDraftTitle(draft),
-		container.NewBorder(nil, container.NewVBox(widget.NewSeparator(), buttons), nil, nil, container.NewVScroll(container.New(layout.NewCustomPaddedLayout(0, 0, 0, 14), hubDraftView(draft, apertureNote)))), w)
+		container.NewBorder(nil, container.NewVBox(widget.NewSeparator(), buttons), nil, nil, container.NewVScroll(container.New(layout.NewCustomPaddedLayout(0, 0, 0, 14), hubDraftView(draft, apertureNote, updated)))), w)
 	dlg.Resize(fyne.NewSize(660, 540))
 	dlg.Show()
 }

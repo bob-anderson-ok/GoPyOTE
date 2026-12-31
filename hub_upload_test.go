@@ -188,7 +188,7 @@ func TestHubDraftView(t *testing.T) {
 		}, Skipped: []iotahub.SkippedCheck{{Name: "Times match the log", Reason: "No log."}, {Name: "File names"}}},
 		SubmissionStatus: "draft",
 		OWC:              &iotahub.OWC{Resolution: &iotahub.OWCResolution{Reason: "No event found."}},
-	}, "No curve.pymovie found")
+	}, "No curve.pymovie found", false)
 	var shown []string
 	for _, o := range test.LaidOutObjects(view) {
 		switch o := o.(type) {
@@ -271,7 +271,7 @@ func TestHubKeyAndSubmit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	showHubDraft(w, client, &iotahub.Observation{ObservationID: "obs1", Readiness: &iotahub.Readiness{State: "ready"}}, "")
+	showHubDraft(w, client, &iotahub.Observation{ObservationID: "obs1", Readiness: &iotahub.Readiness{State: "ready"}}, "", false)
 	test.Tap(findButton(t, w.Canvas().Overlays().Top(), "Submit"))
 	select {
 	case path := <-submitted:
@@ -381,6 +381,24 @@ func TestHubConnect(t *testing.T) {
 		}
 		return false
 	})
+}
+
+// Updating a submission says so, also when the Hub does not count it as an amendment.
+func TestHubUpdatedView(t *testing.T) {
+	app := test.NewApp()
+	defer app.Quit()
+	submitted := &iotahub.Observation{Status: "submitted", SubmissionStatus: "submitted"}
+	for updated, want := range map[bool]string{true: "Submission updated", false: "Submitted"} {
+		shown := false
+		for _, o := range test.LaidOutObjects(hubDraftView(submitted, "", updated)) {
+			if label, ok := o.(*widget.Label); ok && label.Text == want {
+				shown = true
+			}
+		}
+		if !shown {
+			t.Errorf("updated %v: %q is not shown", updated, want)
+		}
+	}
 }
 
 func waitFor(t *testing.T, done func() bool) {
