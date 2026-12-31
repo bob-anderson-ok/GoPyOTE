@@ -90,9 +90,14 @@ func TestHubUpload(t *testing.T) {
 	}
 
 	again = &fakeHub{draft: &iotahub.Observation{SubmissionStatus: "draft",
-		Files: map[string]*iotahub.FileVersion{"aperture_record": {SizeBytes: 6}}}}
+		Files: map[string]*iotahub.FileVersion{"aperture_record": {SizeBytes: 6, Filename: files[3].Name}}}}
 	if _, err := uploadToHub(ctx, again, "old", files, quiet); err != nil || len(again.replaced) != 3 {
 		t.Errorf("the same aperture record was uploaded again: %v, error %v", again.replaced, err)
+	}
+	again.replaced = nil
+	again.draft.Files["aperture_record"].Filename = "20240102_428_Monachia_Observer_NEG.pymovie"
+	if _, err := uploadToHub(ctx, again, "old", files, quiet); err != nil || len(again.replaced) != 4 {
+		t.Errorf("the aperture record kept its old name: %v, error %v", again.replaced, err)
 	}
 }
 

@@ -223,7 +223,7 @@ func uploadToHub(ctx context.Context, hub hubAPI, id string, files []iotahub.Fil
 	// The report goes first: if it describes another observation than the submitted one,
 	// the Hub refuses it and nothing has changed.
 	for _, file := range files {
-		if file.Slot == iotahub.SlotApertureRecord && sameSize(file.Path, existing.Files[file.Slot]) {
+		if file.Slot == iotahub.SlotApertureRecord && sameFile(file, existing.Files[file.Slot]) {
 			continue // large, and PyMovie writes it once
 		}
 		progress("Uploading " + filepath.Base(file.Path) + "...")
@@ -234,10 +234,11 @@ func uploadToHub(ctx context.Context, hub hubAPI, id string, files []iotahub.Fil
 	return hub.WaitForChecks(ctx, id, 0, progress)
 }
 
-// sameSize says whether the Hub's file has the size of the one at path.
-func sameSize(path string, uploaded *iotahub.FileVersion) bool {
-	info, err := os.Stat(path)
-	return err == nil && uploaded != nil && info.Size() == uploaded.SizeBytes
+// sameFile says whether the Hub's file has the name and size of this one. The name
+// changes with the report, for example with its result.
+func sameFile(file iotahub.File, uploaded *iotahub.FileVersion) bool {
+	info, err := os.Stat(file.Path)
+	return err == nil && uploaded != nil && info.Size() == uploaded.SizeBytes && file.Name == uploaded.Filename
 }
 
 // hubEventInDoubt says whether the Hub found an Occult Watcher event that disagrees
@@ -584,7 +585,7 @@ func showHubUploadTo(w fyne.Window, prefs fyne.Preferences, folder, reportPath, 
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	status := widget.NewLabel("Uploading...")
+	status := widget.NewLabel("Looking for this observation on IOTA Hub...")
 	bar := widget.NewProgressBarInfinite()
 	busy := dialog.NewCustom("Uploading to IOTA Hub", "Cancel", container.NewVBox(status, bar), w)
 	busy.SetOnClosed(cancel)
