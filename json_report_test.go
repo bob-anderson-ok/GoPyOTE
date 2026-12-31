@@ -337,9 +337,9 @@ func TestHubFileStem(t *testing.T) {
 	}{
 		"20240102_428_Monachia_Observer_POS":   {number(428), "Monachia", "Pat Observer", "Home", "Positive"},
 		"20240102_428_Monachia_Observer_2_NEG": {number(428), "Monachia", "Pat Observer", "2", "Negative"},
-		"20240102_55555_2000_YP70_Dunham_POS": {number(55555), "2000 YP70", "David Dunham Jr.", "", "Positive"},
-		"20240102_2024_AB1_SmithJones_POS":    {nil, "2024 AB1", "A. Smith-Jones", "", "Positive"},
-		"20240102_1_a_b_Müller_POS":           {number(1), "a/../b", "Jörg Müller", "", "Positive"},
+		"20240102_55555_2000_YP70_Dunham_POS":  {number(55555), "2000 YP70", "David Dunham Jr.", "", "Positive"},
+		"20240102_2024_AB1_SmithJones_POS":     {nil, "2024 AB1", "A. Smith-Jones", "", "Positive"},
+		"20240102_1_a_b_Müller_POS":            {number(1), "a/../b", "Jörg Müller", "", "Positive"},
 	} {
 		r := &jsonReport{}
 		r.ReportData.Event.Date, r.ReportData.Result = "2024-01-02", c.result
