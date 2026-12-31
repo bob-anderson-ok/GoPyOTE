@@ -130,6 +130,7 @@ func hubUploadFiles(folder, reportPath, lightCurvePath string) (files []iotahub.
 	if _, err := os.Stat(logPath); err == nil {
 		files = append(files, iotahub.File{Slot: iotahub.SlotLog, Path: logPath, Name: stem + ".pyote_log.txt"})
 	}
+	name = strings.TrimSuffix(name, "-NetSignalAdded") // GoPyOTE's copy of a Tangra light curve
 	beside := filepath.Join(filepath.Dir(lightCurvePath), name)
 	apertureNote = "No " + name + ".pymovie or " + name + ".lc found"
 	for _, path := range []string{beside + ".pymovie", beside + ".lc"} {
@@ -214,7 +215,7 @@ func uploadToHub(ctx context.Context, hub hubAPI, id string, files []iotahub.Fil
 		if err != nil {
 			return nil, err
 		}
-		return result.Observation, nil
+		return hubChecked(ctx, hub, result.Observation, progress)
 	}
 	existing, err := hub.GetObservation(ctx, id)
 	if err != nil {
@@ -222,23 +223,62 @@ func uploadToHub(ctx context.Context, hub hubAPI, id string, files []iotahub.Fil
 	}
 	// The report goes first: if it describes another observation than the submitted one,
 	// the Hub refuses it and nothing has changed.
-	for _, file := range files {
+	for i, file := range files {
 		if file.Slot == iotahub.SlotApertureRecord && sameFile(file, existing.Files[file.Slot]) {
-			continue // large, and PyMovie writes it once
+			continue // it can be large
 		}
 		progress("Uploading " + filepath.Base(file.Path) + "...")
 		if _, err := hub.ReplaceFile(ctx, id, file); err != nil {
+			if i > 0 {
+				err = fmt.Errorf("%w: %w", errHubPartial, err)
+			}
 			return nil, err
 		}
 	}
-	return hub.WaitForChecks(ctx, id, 0, progress)
+	draft, err := hub.WaitForChecks(ctx, id, 0, progress)
+	if err != nil {
+		return nil, err
+	}
+	return hubChecked(ctx, hub, draft, progress)
 }
 
-// sameFile says whether the Hub's file has the name and size of this one. The name
-// changes with the report, for example with its result.
+// errHubPartial is an update that stopped after the first file.
+var errHubPartial = errors.New("only some of the files on IOTA Hub were replaced, upload again to finish")
+
+// hubRecheck is how long to wait for the checks of the last file to start.
+var hubRecheck = 2 * time.Second
+
+// hubChecked waits, for up to a minute, while the draft only has the result of checks
+// that ran before its last file arrived.
+func hubChecked(ctx context.Context, hub hubAPI, draft *iotahub.Observation, progress iotahub.Progress) (*iotahub.Observation, error) {
+	for range 30 {
+		if draft.Readiness == nil || draft.Readiness.State != "checking" {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(hubRecheck):
+		}
+		var err error
+		if draft, err = hub.WaitForChecks(ctx, draft.ObservationID, 0, progress); err != nil {
+			return nil, err
+		}
+	}
+	return draft, nil
+}
+
+// sameFile says whether the Hub already has this file: under this name, which follows
+// the report, with this size, and not written here since. PyMovie writes a file of the
+// same size when only an aperture moved. The five minutes allow for the clock being off.
 func sameFile(file iotahub.File, uploaded *iotahub.FileVersion) bool {
 	info, err := os.Stat(file.Path)
-	return err == nil && uploaded != nil && info.Size() == uploaded.SizeBytes && file.Name == uploaded.Filename
+	if err != nil || uploaded == nil {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, uploaded.UploadedAt)
+	return err == nil && info.ModTime().Add(5*time.Minute).Before(at) &&
+		info.Size() == uploaded.SizeBytes && file.Name == uploaded.Filename
 }
 
 // hubEventInDoubt says whether the Hub found an Occult Watcher event that disagrees
@@ -328,7 +368,11 @@ func hubDraftView(draft *iotahub.Observation, apertureNote string, updated bool)
 				continue
 			}
 			if first {
-				section("To fix")
+				if draft.Checks.OpenFindings > 0 {
+					section("To fix")
+				} else {
+					section("To check (does not block submission)")
+				}
 				first = false
 			}
 			content := []fyne.CanvasObject{hubText(finding.Name, theme.SizeNameText, true),
@@ -370,7 +414,7 @@ func hubDraftView(draft *iotahub.Observation, apertureNote string, updated bool)
 	if draft.Readiness != nil {
 		for _, item := range draft.Readiness.MissingRequired {
 			if missing[item] {
-				addMissing(item)
+				addMissing(hubItemLabel(item))
 			}
 		}
 	}
@@ -401,6 +445,18 @@ func hubDraftView(draft *iotahub.Observation, apertureNote string, updated bool)
 		view.Add(widget.NewAccordion(widget.NewAccordionItem(title, list)))
 	}
 	return view
+}
+
+// hubItemLabel names a missing item that is not a file, such as "asteroid_id".
+func hubItemLabel(item string) string {
+	if item == "asteroid_id" {
+		return "Asteroid number"
+	}
+	label := strings.ReplaceAll(item, "_", " ")
+	if label == "" {
+		return label
+	}
+	return strings.ToUpper(label[:1]) + label[1:]
 }
 
 // hubDraftTitle names the observation as the Hub read it from the report.
@@ -621,6 +677,9 @@ func showHubUploadTo(w fyne.Window, prefs fyne.Preferences, folder, reportPath, 
 			switch {
 			case canceled:
 				logAction("IOTA Hub upload canceled")
+				if errors.Is(err, errHubPartial) {
+					dialog.ShowInformation("Upload canceled", "Only some of the files on IOTA Hub were replaced. Upload again to finish.", w)
+				}
 			case hubError != nil && hubError.Status == 401: // the key expired or was revoked
 				logAction(fmt.Sprintf("IOTA Hub refused the key: %v", err))
 				showHubConnectDialog(w, prefs, "IOTA Hub no longer accepts this computer's key. Connect again to continue the upload.",
@@ -704,7 +763,21 @@ func showHubDraft(w fyne.Window, client *iotahub.Client, draft *iotahub.Observat
 			go func() {
 				submitted, err := client.SubmitDraft(context.Background(), draft.ObservationID,
 					iotahub.SubmitRequest{Version: draft.Version}, iotahub.NewIdempotencyKey())
+				var current *iotahub.Observation
+				var hubError *iotahub.Error
+				if errors.As(err, &hubError) && hubError.Code == "stale_version" { // changed on the website since
+					current, _ = client.WaitForChecks(context.Background(), draft.ObservationID, 0, nil)
+				}
 				fyne.Do(func() {
+					if current != nil {
+						logAction("Not submitted, the draft was changed on IOTA Hub")
+						dlg.Hide()
+						showHubDraft(w, client, current, apertureNote, false)
+						if current.SubmissionStatus != "submitted" {
+							dialog.ShowInformation("Not submitted yet", "This draft was changed on IOTA Hub after the upload. Check it, then submit it again.", w)
+						}
+						return
+					}
 					if err != nil {
 						submitBtn.Enable()
 						dialog.ShowError(fmt.Errorf("the observation was not submitted: %w", err), w)

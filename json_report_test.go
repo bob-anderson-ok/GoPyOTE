@@ -119,7 +119,7 @@ func TestJSONReportMidnight(t *testing.T) {
 		{"predicted before, D after", "23:59:30", "2026-03-11", 86430, "2026-03-12T00:00:30.000Z", "2026-03-12T00:00:32.000Z", "2026-03-11T23:59:30.000Z"},
 		{"recording starts after midnight", "23:59:30", "2026-03-11", 70, "2026-03-12T00:01:10.000Z", "2026-03-12T00:01:12.000Z", "2026-03-12T00:00:10.000Z"},
 		{"predicted after, D before", "00:00:20", "2026-03-12", 86399, "2026-03-11T23:59:59.000Z", "2026-03-12T00:00:01.000Z", "2026-03-11T23:58:59.000Z"},
-		{"no predicted time", "", "2026-03-11", 86399, "2026-03-11T23:59:59.000Z", "2026-03-12T00:00:01.000Z", "2026-03-11T23:58:59.000Z"},
+		{"no predicted time", "", "2026-03-11", 82800, "2026-03-11T23:00:00.000Z", "2026-03-11T23:00:02.000Z", "2026-03-11T22:59:00.000Z"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -133,6 +133,15 @@ func TestJSONReportMidnight(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("no predicted time, recording past midnight", func(t *testing.T) {
+		setCameraTiming(t, "0", "", "", false)
+		form, fill := testReport(t, 86430)
+		form.predictedTime = ""
+		if _, problems := buildJSONReport(form, fill); len(problems) != 1 || !strings.Contains(problems[0], "past midnight") {
+			t.Errorf("problems = %q", problems)
+		}
+	})
 
 	t.Run("the delay moves D to the day before", func(t *testing.T) {
 		setCameraTiming(t, "100", "", "", false)

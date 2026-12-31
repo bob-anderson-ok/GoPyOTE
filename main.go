@@ -1535,6 +1535,9 @@ func main() {
 				signalCheck.SetChecked(true)
 			}
 
+			// The event of the previous observation is not this one's.
+			lastLoadedOccelmntXml = ""
+
 			// Create a -RESULTS folder in the observation folder
 			ext := filepath.Ext(base)
 			nameWithoutExt := base[:len(base)-len(ext)]
@@ -1612,6 +1615,7 @@ func main() {
 							lastDiffractionTitle = normalizeAsteroidTitle(p.Title)
 							prefs.SetString("lastDiffractionTitle", lastDiffractionTitle)
 							ac.lightCurvePlot.occultationTitle = lastDiffractionTitle
+							lastLoadedOccelmntXml = p.OccelmntXml
 						}
 						if cerr := f.Close(); cerr != nil {
 							fmt.Printf("Warning: failed to close occparams file: %v\n", cerr)

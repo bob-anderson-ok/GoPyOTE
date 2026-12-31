@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,6 +27,8 @@ type fakeHub struct {
 	created  []iotahub.File
 	options  iotahub.SubmitOptions
 	replaced []string
+	refuse   string // the slot ReplaceFile fails for
+	checking int    // how often WaitForChecks answers before the last checks ran
 }
 
 func (h *fakeHub) SubmitFiles(_ context.Context, files []iotahub.File, options iotahub.SubmitOptions) (*iotahub.SubmitResult, error) {
@@ -43,12 +46,20 @@ func (h *fakeHub) CheckObservation(_ context.Context, request iotahub.CheckReque
 }
 
 func (h *fakeHub) ReplaceFile(_ context.Context, id string, file iotahub.File) (*iotahub.Observation, error) {
+	if file.Slot == h.refuse {
+		return nil, context.Canceled
+	}
 	h.replaced = append(h.replaced, id+"/"+file.Slot)
 	return nil, nil
 }
 
 func (h *fakeHub) WaitForChecks(_ context.Context, id string, _ time.Duration, _ iotahub.Progress) (*iotahub.Observation, error) {
-	return &iotahub.Observation{ObservationID: id}, nil
+	state := "ready"
+	if h.checking > 0 {
+		h.checking--
+		state = "checking"
+	}
+	return &iotahub.Observation{ObservationID: id, Readiness: &iotahub.Readiness{State: state}}, nil
 }
 
 func TestHubUpload(t *testing.T) {
@@ -90,7 +101,7 @@ func TestHubUpload(t *testing.T) {
 	}
 
 	again = &fakeHub{draft: &iotahub.Observation{SubmissionStatus: "draft",
-		Files: map[string]*iotahub.FileVersion{"aperture_record": {SizeBytes: 6, Filename: files[3].Name}}}}
+		Files: map[string]*iotahub.FileVersion{"aperture_record": {SizeBytes: 6, Filename: files[3].Name, UploadedAt: "2099-01-01T00:00:00Z"}}}}
 	if _, err := uploadToHub(ctx, again, "old", files, quiet); err != nil || len(again.replaced) != 3 {
 		t.Errorf("the same aperture record was uploaded again: %v, error %v", again.replaced, err)
 	}
@@ -99,9 +110,89 @@ func TestHubUpload(t *testing.T) {
 	if _, err := uploadToHub(ctx, again, "old", files, quiet); err != nil || len(again.replaced) != 4 {
 		t.Errorf("the aperture record kept its old name: %v, error %v", again.replaced, err)
 	}
+	again.replaced = nil
+	*again.draft.Files["aperture_record"] = iotahub.FileVersion{SizeBytes: 6, Filename: files[3].Name, UploadedAt: "2020-01-01T00:00:00Z"}
+	if _, err := uploadToHub(ctx, again, "old", files, quiet); err != nil || len(again.replaced) != 4 {
+		t.Errorf("an aperture record written since the upload was skipped: %v, error %v", again.replaced, err)
+	}
 }
 
 // Only the program's own draft is updated without asking; a report without a match is new.
+func TestHubUploadInterrupted(t *testing.T) {
+	files := []iotahub.File{{Slot: iotahub.SlotReport}, {Slot: iotahub.SlotLightcurve}, {Slot: iotahub.SlotLog}}
+	quiet := func(string) {}
+	existing := &iotahub.Observation{SubmissionStatus: "submitted"}
+	for slot, partial := range map[string]bool{iotahub.SlotReport: false, iotahub.SlotLightcurve: true, iotahub.SlotLog: true} {
+		_, err := uploadToHub(context.Background(), &fakeHub{draft: existing, refuse: slot}, "old", files, quiet)
+		if !errors.Is(err, context.Canceled) || errors.Is(err, errHubPartial) != partial {
+			t.Errorf("stopped at %s: %v", slot, err)
+		}
+	}
+
+	defer func(wait time.Duration) { hubRecheck = wait }(hubRecheck)
+	hubRecheck = time.Millisecond
+	hub := &fakeHub{draft: existing, checking: 3}
+	if draft, err := uploadToHub(context.Background(), hub, "old", files, quiet); err != nil || draft.Readiness.State != "ready" {
+		t.Errorf("did not wait for the checks of the last file: %+v, %v", draft, err)
+	}
+}
+
+func TestHubTangraAperture(t *testing.T) {
+	folder := t.TempDir()
+	if err := os.WriteFile(filepath.Join(folder, "Crex.lc"), []byte("record"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	files, note := hubUploadFiles(folder, filepath.Join(folder, "report.json"), filepath.Join(folder, "Crex-NetSignalAdded.csv"))
+	if len(files) != 3 || note != "" || filepath.Base(files[2].Path) != "Crex.lc" || files[2].Name != "report.lc" {
+		t.Errorf("files = %+v, note %q", files, note)
+	}
+}
+
+// A draft changed on the website is shown again, and then submits.
+func TestHubSubmitChangedDraft(t *testing.T) {
+	versions := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "application/json")
+		answer := `{"observation_id":"obs1","created_at":"2026-12-27T00:00:00Z","updated_at":"2026-12-27T00:00:00Z","version":8,"submission_status":"draft","readiness":{"state":"ready"},"checks":{"status":"complete"}}`
+		if r.Method == http.MethodPost {
+			body, _ := io.ReadAll(r.Body)
+			versions <- string(body)
+			answer = `{"observation_id":"obs1","created_at":"2026-12-27T00:00:00Z","updated_at":"2026-12-27T00:00:00Z","version":9,"submission_status":"submitted"}`
+			if !strings.Contains(string(body), "8") {
+				rw.WriteHeader(http.StatusConflict)
+				answer = `{"code":"stale_version","message":"Draft was modified elsewhere."}`
+			}
+		}
+		_, _ = rw.Write([]byte(answer))
+	}))
+	defer server.Close()
+	app := test.NewApp()
+	defer app.Quit()
+	w := test.NewWindow(nil)
+	defer w.Close()
+	w.Resize(windowSizeForTest)
+	client, err := newHubClient(server.URL, "iotahub_0123456789abcdef_secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	showHubDraft(w, client, &iotahub.Observation{ObservationID: "obs1", Version: 7, Readiness: &iotahub.Readiness{State: "ready"}}, "", false)
+	test.Tap(findButton(t, w.Canvas().Overlays().Top(), "Submit"))
+	waitFor(t, func() bool { return len(w.Canvas().Overlays().List()) == 2 }) // the draft again, and the message
+	test.Tap(findButton(t, w.Canvas().Overlays().Top(), "OK"))
+	waitFor(t, func() bool { return len(w.Canvas().Overlays().List()) == 1 })
+	test.Tap(findButton(t, w.Canvas().Overlays().Top(), "Submit"))
+	for _, want := range []string{"7", "8"} {
+		select {
+		case body := <-versions:
+			if !strings.Contains(body, want) {
+				t.Errorf("submitted %s, want version %s", body, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("not submitted")
+		}
+	}
+}
+
 func TestFindOnHub(t *testing.T) {
 	number := 2731
 	predicted := "2026-03-12T00:00:10Z"
@@ -205,7 +296,7 @@ func TestHubDraftView(t *testing.T) {
 	}
 	text := strings.Join(shown, "|")
 	for _, want := range []string{"Draft, needs attention", "Near predicted time|Wrong date.|Correct it.", "report.json", "Missing|Log",
-		"Missing|observer_email", "No event found.", "No curve.pymovie found|Aperture record", "2 checks did not run"} {
+		"Missing|Observer email", "No event found.", "No curve.pymovie found|Aperture record", "2 checks did not run"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("%q is missing from %s", want, text)
 		}

@@ -534,6 +534,8 @@ func buildJSONReport(f jsonReportForm, fill *sodisPreFill) (*jsonReport, []strin
 		}
 	} else if !positive {
 		problem("Predicted time is missing (a miss needs it, as it has no D and R)")
+	} else if lc := fill.lcData; hasTimestamps(lc) && lc.TimeValues[0] < 86400 && lc.TimeValues[len(lc.TimeValues)-1] >= 86400 {
+		problem("Predicted time is missing (the recording runs past midnight, so the date of D and R depends on it)")
 	}
 
 	if n := strings.TrimSpace(f.asteroidNumber); n != "" && n != "-" {
