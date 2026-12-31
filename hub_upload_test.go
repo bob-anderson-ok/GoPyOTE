@@ -21,6 +21,8 @@ import (
 type fakeHub struct {
 	draft    *iotahub.Observation
 	getErr   error
+	found    *iotahub.CheckObservation
+	checked  iotahub.CheckRequest
 	created  []iotahub.File
 	options  iotahub.SubmitOptions
 	replaced []string
@@ -33,6 +35,11 @@ func (h *fakeHub) SubmitFiles(_ context.Context, files []iotahub.File, options i
 
 func (h *fakeHub) GetObservation(context.Context, string) (*iotahub.Observation, error) {
 	return h.draft, h.getErr
+}
+
+func (h *fakeHub) CheckObservation(_ context.Context, request iotahub.CheckRequest) (*iotahub.CheckResponse, error) {
+	h.checked = request
+	return &iotahub.CheckResponse{Observation: h.found}, nil
 }
 
 func (h *fakeHub) ReplaceFile(_ context.Context, id string, file iotahub.File) (*iotahub.Observation, error) {
@@ -69,24 +76,14 @@ func TestHubUpload(t *testing.T) {
 	quiet := func(string) {}
 	ctx := context.Background()
 
-	for name, c := range map[string]struct {
-		draftID string
-		hub     *fakeHub
-	}{
-		"first upload":  {"", &fakeHub{}},
-		"deleted draft": {"old", &fakeHub{getErr: &iotahub.Error{Status: 404}}},
-	} {
-		draft, err := uploadToHub(ctx, c.hub, c.draftID, files, quiet)
-		if err != nil || draft.ObservationID != "new" || len(c.hub.created) != 4 {
-			t.Errorf("%s: draft %+v, error %v", name, draft, err)
-		}
-		if !c.hub.options.NoSubmit {
-			t.Errorf("%s: an upload must not submit", name)
-		}
+	first := &fakeHub{}
+	draft, err := uploadToHub(ctx, first, "", files, quiet)
+	if err != nil || draft.ObservationID != "new" || len(first.created) != 4 || !first.options.NoSubmit {
+		t.Errorf("first upload: draft %+v, options %+v, error %v", draft, first.options, err)
 	}
 
 	again := &fakeHub{draft: &iotahub.Observation{SubmissionStatus: "draft"}}
-	draft, err := uploadToHub(ctx, again, "old", files, quiet)
+	draft, err = uploadToHub(ctx, again, "old", files, quiet)
 	if err != nil || draft.ObservationID != "old" || again.created != nil ||
 		strings.Join(again.replaced, " ") != "old/report old/lightcurve old/log old/aperture_record" {
 		t.Errorf("second upload: draft %+v, replaced %v, error %v", draft, again.replaced, err)
@@ -97,10 +94,85 @@ func TestHubUpload(t *testing.T) {
 	if _, err := uploadToHub(ctx, again, "old", files, quiet); err != nil || len(again.replaced) != 3 {
 		t.Errorf("the same aperture record was uploaded again: %v, error %v", again.replaced, err)
 	}
+}
 
-	submitted := &fakeHub{draft: &iotahub.Observation{SubmissionStatus: "submitted"}}
-	if _, err := uploadToHub(ctx, submitted, "old", files, quiet); !errors.Is(err, errHubSubmitted) || submitted.replaced != nil {
-		t.Errorf("an upload changed a submitted observation (error %v)", err)
+// Only the program's own draft is updated without asking; a report without a match is new.
+func TestFindOnHub(t *testing.T) {
+	number := 2731
+	predicted := "2026-03-12T00:00:10Z"
+	report := &jsonReport{}
+	report.ReportData.Event = jsonEventDate{Date: "2026-03-11", PredictedTimeAtSiteUtc: &predicted}
+	report.ReportData.Asteroid = jsonAsteroid{Number: &number, Name: "Cucula"}
+	report.ReportData.Star = jsonStar{Catalogue: "UCAC4", Number: "361-172758"}
+	report.OptionalData.Submission.Station = "2"
+	want := iotahub.CheckRequest{AsteroidID: "2731", AsteroidName: "Cucula", StarCatalog: "UCAC4", StarID: "361-172758",
+		ObservedDate: "2026-03-12", Station: "2"}
+	if got := hubIdentity(report); got != want {
+		t.Errorf("miss: identity = %+v", got)
+	}
+	report.ReportData.Events = []jsonOccultations{{D: jsonEdge{TimeUtc: "2026-03-11T23:59:59.900Z"}}}
+	want.ObservedDate = "2026-03-11"
+	path := filepath.Join(t.TempDir(), "report.json")
+	data, err := encodeJSONReport(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	match := &iotahub.CheckObservation{ObservationID: "match", Status: "submitted"}
+	for name, c := range map[string]struct {
+		draftID     string
+		hub         *fakeHub
+		id, matched string
+		looked      bool
+	}{
+		"nothing there":  {"", &fakeHub{}, "", "", true},
+		"match":          {"", &fakeHub{found: match}, "", "match", true},
+		"own draft":      {"own", &fakeHub{draft: &iotahub.Observation{SubmissionStatus: "draft"}, found: match}, "own", "", false},
+		"own, submitted": {"own", &fakeHub{draft: &iotahub.Observation{SubmissionStatus: "submitted", Status: "submitted"}}, "", "own", false},
+		"own, deleted":   {"own", &fakeHub{getErr: &iotahub.Error{Status: 404}}, "", "", true},
+	} {
+		id, found, err := findOnHub(context.Background(), c.hub, c.draftID, path)
+		matched := ""
+		if found != nil {
+			matched = found.ObservationID
+		}
+		if err != nil || id != c.id || matched != c.matched || (c.hub.checked == want) != c.looked {
+			t.Errorf("%s: id %q, match %q, asked %+v, error %v", name, id, matched, c.hub.checked, err)
+		}
+	}
+	if _, _, err := findOnHub(context.Background(), &fakeHub{getErr: errors.New("offline")}, "own", path); err == nil {
+		t.Error("an error of the Hub was ignored")
+	}
+}
+
+// The question offers an update unless the review has started, and always a new report.
+func TestHubMatch(t *testing.T) {
+	app := test.NewApp()
+	defer app.Quit()
+	w := test.NewWindow(nil)
+	defer w.Close()
+	w.Resize(windowSizeForTest)
+	for status, update := range map[string]string{"draft": "Update draft", "submitted": "Update submission", "amended": "Update submission", "locked": ""} {
+		for button, want := range map[string]string{update: "obs1", "New report": "", "Cancel": "nothing"} {
+			if button == "" {
+				continue
+			}
+			got := "nothing"
+			showHubMatch(w, &iotahub.CheckObservation{ObservationID: "obs1", Status: status, WebURL: "https://hub.example.org/x"}, func(id string) { got = id })
+			overlay := w.Canvas().Overlays().Top()
+			for _, o := range test.LaidOutObjects(overlay) {
+				if b, ok := o.(*widget.Button); ok && update == "" && strings.HasPrefix(b.Text, "Update") {
+					t.Errorf("%s: offers %s", status, b.Text)
+				}
+			}
+			test.Tap(findButton(t, overlay, button))
+			if got != want || w.Canvas().Overlays().Top() != nil {
+				t.Errorf("%s, %s: uploads to %q", status, button, got)
+			}
+		}
 	}
 }
 
@@ -292,7 +364,7 @@ func TestHubConnect(t *testing.T) {
 
 	folder := t.TempDir()
 	for _, name := range []string{"report.json", "curve.csv"} {
-		if err := os.WriteFile(filepath.Join(folder, name), []byte("x"), 0644); err != nil {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte("{}"), 0644); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image/color"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,6 +39,7 @@ type hubDraftKey struct{ server, folder string }
 type hubAPI interface {
 	SubmitFiles(context.Context, []iotahub.File, iotahub.SubmitOptions) (*iotahub.SubmitResult, error)
 	GetObservation(context.Context, string) (*iotahub.Observation, error)
+	CheckObservation(context.Context, iotahub.CheckRequest) (*iotahub.CheckResponse, error)
 	ReplaceFile(context.Context, string, iotahub.File) (*iotahub.Observation, error)
 	WaitForChecks(context.Context, string, time.Duration, iotahub.Progress) (*iotahub.Observation, error)
 }
@@ -145,43 +148,90 @@ func hubUploadFiles(folder, reportPath, lightCurvePath string) (files []iotahub.
 	return files, apertureNote
 }
 
-// errHubSubmitted means that the observation can no longer be changed by an upload.
-var errHubSubmitted = errors.New("this observation is already submitted, so nothing was uploaded; it can be changed on IOTA Hub")
+// hubIdentity is what the Hub recognizes the report's observation by. The date is that
+// of D, or of the predicted time for a miss, as the Hub reads it.
+func hubIdentity(r *jsonReport) iotahub.CheckRequest {
+	d := &r.ReportData
+	identity := iotahub.CheckRequest{
+		AsteroidName: d.Asteroid.Name,
+		StarCatalog:  d.Star.Catalogue,
+		StarID:       d.Star.Number,
+		ObservedDate: d.Event.Date,
+		Station:      r.OptionalData.Submission.Station,
+	}
+	if d.Asteroid.Number != nil {
+		identity.AsteroidID = strconv.Itoa(*d.Asteroid.Number)
+	}
+	observed := ""
+	if len(d.Events) > 0 {
+		observed = d.Events[0].D.TimeUtc
+	} else if d.Event.PredictedTimeAtSiteUtc != nil {
+		observed = *d.Event.PredictedTimeAtSiteUtc
+	}
+	if date, _, dated := strings.Cut(observed, "T"); dated {
+		identity.ObservedDate = date
+	}
+	return identity
+}
 
-// uploadToHub uploads the files and waits for the Hub's checks. It never submits. With
-// the id of an earlier draft it replaces the files there, unless that draft is gone.
-func uploadToHub(ctx context.Context, hub hubAPI, draftID string, files []iotahub.File, progress iotahub.Progress) (*iotahub.Observation, error) {
-	var draft *iotahub.Observation
+// findOnHub looks for the report's observation on the Hub. The draft this program made
+// for it is simply updated: its id is returned. Any other match is the observer's to
+// decide on. Without either, the upload is a new report.
+func findOnHub(ctx context.Context, hub hubAPI, draftID, reportPath string) (string, *iotahub.CheckObservation, error) {
 	if draftID != "" {
-		var err error
-		draft, err = hub.GetObservation(ctx, draftID)
+		draft, err := hub.GetObservation(ctx, draftID)
 		var hubError *iotahub.Error
 		switch {
-		case errors.As(err, &hubError) && hubError.Status == 404:
-			draftID = "" // deleted on the Hub: start again
+		case errors.As(err, &hubError) && hubError.Status == 404: // deleted on the Hub
 		case err != nil:
-			return nil, err
-		case draft.SubmissionStatus != "draft":
-			return draft, errHubSubmitted
+			return "", nil, err
+		case draft.SubmissionStatus == "draft":
+			return draftID, nil, nil
+		default:
+			return "", &iotahub.CheckObservation{ObservationID: draftID, Status: draft.Status, WebURL: draft.WebURL}, nil
 		}
 	}
-	if draftID == "" {
+	data, err := os.ReadFile(reportPath)
+	if err != nil {
+		return "", nil, err
+	}
+	var report jsonReport
+	if err := json.Unmarshal(data, &report); err != nil {
+		return "", nil, err
+	}
+	found, err := hub.CheckObservation(ctx, hubIdentity(&report))
+	if err != nil {
+		return "", nil, err
+	}
+	return "", found.Observation, nil
+}
+
+// uploadToHub uploads the files and waits for the Hub's checks. It never submits. With
+// the id of an observation it replaces the files there, instead of making a new draft.
+func uploadToHub(ctx context.Context, hub hubAPI, id string, files []iotahub.File, progress iotahub.Progress) (*iotahub.Observation, error) {
+	if id == "" {
 		result, err := hub.SubmitFiles(ctx, files, iotahub.SubmitOptions{NoSubmit: true, Progress: progress})
 		if err != nil {
 			return nil, err
 		}
 		return result.Observation, nil
 	}
+	existing, err := hub.GetObservation(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	// The report goes first: if it describes another observation than the submitted one,
+	// the Hub refuses it and nothing has changed.
 	for _, file := range files {
-		if file.Slot == iotahub.SlotApertureRecord && sameSize(file.Path, draft.Files[file.Slot]) {
+		if file.Slot == iotahub.SlotApertureRecord && sameSize(file.Path, existing.Files[file.Slot]) {
 			continue // large, and PyMovie writes it once
 		}
 		progress("Uploading " + filepath.Base(file.Path) + "...")
-		if _, err := hub.ReplaceFile(ctx, draftID, file); err != nil {
+		if _, err := hub.ReplaceFile(ctx, id, file); err != nil {
 			return nil, err
 		}
 	}
-	return hub.WaitForChecks(ctx, draftID, 0, progress)
+	return hub.WaitForChecks(ctx, id, 0, progress)
 }
 
 // sameSize says whether the Hub's file has the size of the one at path.
@@ -247,6 +297,10 @@ func hubDraftView(draft *iotahub.Observation, apertureNote string) fyne.CanvasOb
 	plain := theme.Color(theme.ColorNameInputBackground)
 
 	switch {
+	case draft.Status == "amended":
+		view.Add(hubPanel(theme.NewSuccessThemedResource(theme.ConfirmIcon()), hubTint(theme.ColorNameSuccess),
+			hubText("Submission updated", theme.SizeNameSubHeadingText, true),
+			hubText("The submitted observation on IOTA Hub now has these files.", theme.SizeNameText, false)))
 	case draft.SubmissionStatus == "submitted":
 		view.Add(hubPanel(theme.NewSuccessThemedResource(theme.ConfirmIcon()), hubTint(theme.ColorNameSuccess),
 			hubText("Submitted", theme.SizeNameSubHeadingText, true),
@@ -509,8 +563,14 @@ func showHubConnectDialog(w fyne.Window, prefs fyne.Preferences, note string, on
 }
 
 // showHubUpload uploads the saved report with its light curve and log, connecting
-// to the Hub first if needed.
+// to the Hub first if needed. If the Hub already has the observation, it asks first.
 func showHubUpload(w fyne.Window, prefs fyne.Preferences, folder, reportPath, lightCurvePath string) {
+	showHubUploadTo(w, prefs, folder, reportPath, lightCurvePath, nil)
+}
+
+// showHubUploadTo uploads to the observation the observer chose, "" for a new one. With
+// no choice yet it looks for the observation on the Hub.
+func showHubUploadTo(w fyne.Window, prefs fyne.Preferences, folder, reportPath, lightCurvePath string, chosen *string) {
 	server := hubServer(prefs)
 	key := prefs.String(hubKeyPref(server))
 	if key == "" {
@@ -536,9 +596,20 @@ func showHubUpload(w fyne.Window, prefs fyne.Preferences, folder, reportPath, li
 	files, apertureNote := hubUploadFiles(folder, reportPath, lightCurvePath)
 	logAction("Uploading to IOTA Hub")
 	go func() {
-		draft, err := uploadToHub(ctx, client, draftID, files, func(message string) {
-			fyne.Do(func() { status.SetText(message) })
-		})
+		var id string
+		var match *iotahub.CheckObservation
+		var err error
+		if chosen != nil {
+			id = *chosen
+		} else {
+			id, match, err = findOnHub(ctx, client, draftID, reportPath)
+		}
+		var draft *iotahub.Observation
+		if err == nil && match == nil {
+			draft, err = uploadToHub(ctx, client, id, files, func(message string) {
+				fyne.Do(func() { status.SetText(message) })
+			})
+		}
 		canceled := ctx.Err() != nil
 		fyne.Do(func() {
 			busy.Hide()
@@ -553,15 +624,15 @@ func showHubUpload(w fyne.Window, prefs fyne.Preferences, folder, reportPath, li
 				logAction(fmt.Sprintf("IOTA Hub refused the key: %v", err))
 				showHubConnectDialog(w, prefs, "IOTA Hub no longer accepts this computer's key. Connect again to continue the upload.",
 					func() { showHubUpload(w, prefs, folder, reportPath, lightCurvePath) })
-			case errors.Is(err, errHubSubmitted):
-				logAction("Not uploaded, already submitted to IOTA Hub")
-				dialog.ShowCustomConfirm("Already submitted", "Open on IOTA Hub", "Close",
-					widget.NewLabel("This observation is already submitted, so nothing was uploaded.\nIt can be changed on IOTA Hub."),
-					func(open bool) {
-						if page, err := hubPage(draft.WebURL); open && err == nil {
-							_ = fyne.CurrentApp().OpenURL(page)
-						}
-					}, w)
+			case match != nil:
+				logAction("Already on IOTA Hub: " + match.WebURL)
+				showHubMatch(w, match, func(id string) {
+					showHubUploadTo(w, prefs, folder, reportPath, lightCurvePath, &id)
+				})
+			case hubError != nil && hubError.Code == "identity_changed":
+				logAction(fmt.Sprintf("IOTA Hub refused the update: %v", err))
+				dialog.ShowError(errors.New("the submitted observation was not changed, because this report has another asteroid, star, date, "+
+					"result or station.\nTo correct one of those, upload it as a new report or ask a coordinator"), w)
 			case err != nil:
 				logAction(fmt.Sprintf("IOTA Hub upload failed: %v", err))
 				dialog.ShowError(fmt.Errorf("the upload to IOTA Hub failed: %w", err), w)
@@ -572,6 +643,45 @@ func showHubUpload(w fyne.Window, prefs fyne.Preferences, folder, reportPath, li
 			}
 		})
 	}()
+}
+
+// showHubMatch asks what to do about an observation that is already on the Hub. upload is
+// called with its id to update it, or with "" for a new report.
+func showHubMatch(w fyne.Window, match *iotahub.CheckObservation, upload func(id string)) {
+	text, update := "This observation was already submitted to IOTA Hub.", "Update submission"
+	switch match.Status {
+	case "draft":
+		text, update = "This observation is already on IOTA Hub as a draft.", "Update draft"
+	case "locked":
+		text, update = "This observation was already submitted to IOTA Hub, and its review has started. It can no longer be changed.", ""
+	}
+	var dlg dialog.Dialog
+	choose := func(id string) func() {
+		return func() {
+			dlg.Hide()
+			upload(id)
+		}
+	}
+	buttons := container.NewHBox(layout.NewSpacer(), widget.NewButton("Cancel", func() { dlg.Hide() }))
+	if page, err := hubPage(match.WebURL); err == nil {
+		buttons.Add(widget.NewButtonWithIcon("Open on IOTA Hub", theme.ComputerIcon(), func() {
+			if err := fyne.CurrentApp().OpenURL(page); err != nil {
+				dialog.ShowError(err, w)
+			}
+		}))
+	}
+	buttons.Add(widget.NewButton("New report", choose("")))
+	if update != "" {
+		updateBtn := widget.NewButton(update, choose(match.ObservationID))
+		updateBtn.Importance = widget.HighImportance
+		buttons.Add(updateBtn)
+	}
+	dlg = dialog.NewCustomWithoutButtons("Already on IOTA Hub", container.NewBorder(nil, buttons, nil, nil, container.NewVBox(
+		hubText(text, theme.SizeNameText, true),
+		hubText("Nothing has been uploaded yet. Choose New report only for a separate observation, such as a second station.", theme.SizeNameText, false),
+	)), w)
+	dlg.Resize(fyne.NewSize(620, 220))
+	dlg.Show()
 }
 
 // showHubDraft shows an uploaded observation, and lets the observer submit a draft.
