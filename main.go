@@ -69,7 +69,7 @@ var monteCarloExplanation embed.FS
 var correlatedNoiseExplanation embed.FS
 
 // Version information
-const Version = "1.4.0"
+const Version = "1.5.0"
 
 // Track the last loaded parameters file path for use by IOTAdiffraction ()
 var lastLoadedParamsPath string
@@ -1535,6 +1535,9 @@ func main() {
 				signalCheck.SetChecked(true)
 			}
 
+			// The event of the previous observation is not this one's.
+			lastLoadedOccelmntXml = ""
+
 			// Create a -RESULTS folder in the observation folder
 			ext := filepath.Ext(base)
 			nameWithoutExt := base[:len(base)-len(ext)]
@@ -1562,6 +1565,7 @@ func main() {
 				fmt.Printf("Warning: could not create log file: %v\n", err)
 			}
 			logAction(fmt.Sprintf("Loaded CSV with %d columns and %d data points", len(data.Columns), len(data.TimeValues)))
+			logCSVHeader(data.SkippedLines)
 
 			// Check the -RESULTS folder for prior run artifacts (.occparams, .site, targetImage16bit.png).
 			// If all three are present, restore the state so the Fit tab can be used immediately.
@@ -1611,6 +1615,7 @@ func main() {
 							lastDiffractionTitle = normalizeAsteroidTitle(p.Title)
 							prefs.SetString("lastDiffractionTitle", lastDiffractionTitle)
 							ac.lightCurvePlot.occultationTitle = lastDiffractionTitle
+							lastLoadedOccelmntXml = p.OccelmntXml
 						}
 						if cerr := f.Close(); cerr != nil {
 							fmt.Printf("Warning: failed to close occparams file: %v\n", cerr)

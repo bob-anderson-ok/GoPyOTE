@@ -1330,6 +1330,7 @@ func showProcessOccelemntDialog(w fyne.Window, vt *VizieRTab, initialXml string)
 			if werr := os.WriteFile(sitePath, []byte(sb.String()), 0644); werr != nil {
 				fmt.Printf("Warning: could not write site copy to results folder: %v\n", werr)
 			} else {
+				lastLoadedSitePath = sitePath
 				logAction(fmt.Sprintf("Site data copied to: %s", sitePath))
 			}
 		}

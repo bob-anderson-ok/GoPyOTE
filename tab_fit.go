@@ -45,6 +45,7 @@ func buildFitTab(ac *appContext) *container.TabItem {
 	var lastFitBestIdx int // index into lastFitCandidates of the best path offset
 	var lastFitTargetTimes []float64
 	var lastMCResult *mcTrialsResult // most recent successful Monte Carlo run
+	var lastMCFitResult *fitResult   // the fit that lastMCResult was run for
 
 	mcNarrowSearchCheck := widget.NewCheck("Narrow MC offset search (±20 steps)", nil)
 	mcNarrowSearchCheck.Checked = true
@@ -1139,6 +1140,7 @@ func buildFitTab(ac *appContext) *container.TabItem {
 					trimmedSampledVals[i] = interpolateAt(bestPC.curve, bestPC.curveTimes, localT)
 				}
 			}
+			mcSourceFit := lastFitResult
 			mcFitResult := &fitResult{
 				curve:          lastFitResult.curve,
 				edgeTimes:      lastFitResult.edgeTimes,
@@ -1187,6 +1189,7 @@ func buildFitTab(ac *appContext) *container.TabItem {
 						return
 					}
 					lastMCResult = result
+					lastMCFitResult = mcSourceFit
 					mcBtn.Importance = widget.WarningImportance
 					mcBtn.Refresh()
 					msg := fmt.Sprintf("Monte Carlo results (%d trials):\n\n", result.numTrials)
@@ -1741,8 +1744,8 @@ func buildFitTab(ac *appContext) *container.TabItem {
 	runNieBtn.Importance = widget.HighImportance
 	runNieBtn.Disable()
 
-	// buildSodisFill creates a sodisPreFill with an optional occultation override.
-	buildSodisFill := func(occultationOverride string, onSave func()) {
+	// makeReportFill gathers the current analysis for a report, with an optional occultation override.
+	makeReportFill := func(occultationOverride string) *sodisPreFill {
 		occTitle := lastDiffractionTitle
 		if lastFitParams != nil && lastFitParams.Title != "" {
 			occTitle = normalizeAsteroidTitle(lastFitParams.Title)
@@ -1810,7 +1813,7 @@ func buildFitTab(ac *appContext) *container.TabItem {
 				}
 			}
 		}
-		showSodisReportDialog(w, &sodisPreFill{
+		return &sodisPreFill{
 			fitResult:           lastFitResult,
 			mcResult:            lastMCResult,
 			fitParams:           lastFitParams,
@@ -1825,7 +1828,12 @@ func buildFitTab(ac *appContext) *container.TabItem {
 			vt:                  ac.vizierTab,
 			occultationOverride: occultationOverride,
 			ac:                  ac,
-		}, onSave)
+		}
+	}
+
+	// buildSodisFill opens the SODIS report dialog with an optional occultation override.
+	buildSodisFill := func(occultationOverride string, onSave func()) {
+		showSodisReportDialog(w, makeReportFill(occultationOverride), onSave)
 	}
 
 	var fillSodisBtn *widget.Button
@@ -1859,6 +1867,19 @@ func buildFitTab(ac *appContext) *container.TabItem {
 		})
 	})
 	fillSodisNegBtn.Importance = widget.HighImportance
+
+	var hubReportBtn *widget.Button
+	hubReportBtn = widget.NewButton("IOTA Hub report", func() {
+		fill := makeReportFill("")
+		if lastMCFitResult != lastFitResult {
+			fill.mcResult = nil // these errors belong to an earlier fit
+		}
+		showJSONReportDialog(w, ac.prefs, fill, func() {
+			hubReportBtn.Importance = widget.WarningImportance
+			hubReportBtn.Refresh()
+		})
+	})
+	hubReportBtn.Importance = widget.HighImportance
 
 	var writePlotBtn *widget.Button
 	writePlotBtn = widget.NewButton("Write plot", func() {
@@ -1938,6 +1959,8 @@ func buildFitTab(ac *appContext) *container.TabItem {
 		calcBaselineMeanBtn.Refresh()
 		fillSodisNegBtn.Importance = widget.HighImportance
 		fillSodisNegBtn.Refresh()
+		hubReportBtn.Importance = widget.HighImportance
+		hubReportBtn.Refresh()
 
 		// Reset checkboxes to defaults
 		mcNarrowSearchCheck.Checked = true
@@ -2032,6 +2055,7 @@ func buildFitTab(ac *appContext) *container.TabItem {
 		mcNumTrialsEntry,
 		container.NewHBox(mcNarrowSearchCheck, nieSinglePointCheck),
 		container.NewHBox(mcBtn, mcAbortBtn, runNieBtn, nieAbortBtn, fillSodisBtn, vizierBtn, fillSodisNegBtn, writePlotBtn),
+		container.NewHBox(hubReportBtn),
 		mcProgressBar,
 		widget.NewSeparator(),
 		fitStatusLabel,

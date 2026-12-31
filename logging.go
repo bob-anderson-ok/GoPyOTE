@@ -58,6 +58,18 @@ func logAction(action string) {
 	logActionLocked(action)
 }
 
+// logCSVHeader copies the header lines of the light curve to the log, between the same
+// markers as PyOTE's log. IOTA Hub uses them to see that the log and light curve match.
+func logCSVHeader(header []string) {
+	logAction("==================== file header lines ====================")
+	for _, line := range header {
+		if strings.TrimSpace(line) != "" {
+			logAction(line)
+		}
+	}
+	logAction("==================== end header lines ====================")
+}
+
 // logActionLocked writes a timestamped action to the log file.
 // Caller must hold actionLogMu.
 func logActionLocked(action string) {

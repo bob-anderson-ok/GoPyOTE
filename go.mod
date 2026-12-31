@@ -8,6 +8,7 @@ require (
 	fyne.io/fyne/v2 v2.7.2
 	github.com/KevinWang15/go-json5 v0.0.0-20250617120459-0bb7d90bf15f
 	github.com/pconstantinou/savitzkygolay v0.0.1
+	github.com/skycarl/iota-hub-go v0.1.0
 	github.com/xuri/excelize/v2 v2.10.0
 	gonum.org/v1/plot v0.16.0
 )
