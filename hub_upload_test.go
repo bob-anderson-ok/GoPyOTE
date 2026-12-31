@@ -56,11 +56,11 @@ func TestHubUpload(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(folder, "curve.log"), []byte("log"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	report := filepath.Join(folder, "20240102_428_Monachia_Simpson_POS.json")
+	report := filepath.Join(folder, "20240102_428_Monachia_Observer_POS.json")
 	obs := t.TempDir()
 	files, note := hubUploadFiles(folder, report, filepath.Join(obs, "curve.csv"))
-	if len(files) != 3 || note != "No curve.pymovie or curve.lc found" || files[1].Name != "20240102_428_Monachia_Simpson_POS.csv" ||
-		files[2].Slot != iotahub.SlotLog || files[2].Name != "20240102_428_Monachia_Simpson_POS.pyote_log.txt" {
+	if len(files) != 3 || note != "No curve.pymovie or curve.lc found" || files[1].Name != "20240102_428_Monachia_Observer_POS.csv" ||
+		files[2].Slot != iotahub.SlotLog || files[2].Name != "20240102_428_Monachia_Observer_POS.pyote_log.txt" {
 		t.Fatalf("files = %+v", files)
 	}
 	for _, name := range []string{"curve.lc", "other.pymovie", "curve.pymovie"} {
@@ -70,7 +70,7 @@ func TestHubUpload(t *testing.T) {
 	}
 	files, note = hubUploadFiles(folder, report, filepath.Join(obs, "curve.csv"))
 	if len(files) != 4 || note != "" || files[3].Slot != iotahub.SlotApertureRecord || filepath.Base(files[3].Path) != "curve.pymovie" ||
-		files[3].Name != "20240102_428_Monachia_Simpson_POS.pymovie" {
+		files[3].Name != "20240102_428_Monachia_Observer_POS.pymovie" {
 		t.Fatalf("files = %+v", files)
 	}
 	quiet := func(string) {}

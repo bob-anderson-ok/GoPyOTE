@@ -27,6 +27,7 @@ The application is a multi-file structure with these key components:
 - **logging.go**: Action log file creation and timestamped logging
 - **vizier.go**: VizieR .dat file export, zip packaging, NA spreadsheet import
 - **json_report.go**, **json_report_dialog.go**: JSON report for IOTA Hub and its dialog
+- **hub_upload.go**: Connecting to IOTA Hub and uploading the report and its files as a draft
 - **types.go**: Shared data types (`OccultationParameters`, `EllipseParams`, etc.)
 - **lightcurve/**: Package for light curve extraction, path computation, edge detection, image loading
 

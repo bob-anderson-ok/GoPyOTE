@@ -18,7 +18,7 @@ import (
 // The dialog that fills it in is in json_report_dialog.go.
 
 // hubFileStem is the IOTA Hub's standard name for an observation's files, without
-// the ending: 20240102_428_Monachia_Simpson_POS, with a numeric station before the
+// the ending: 20240102_428_Monachia_Observer_POS, with a numeric station before the
 // result. The Hub does not rename the files of a JSON report itself.
 func hubFileStem(r *jsonReport) string {
 	clean := func(s, joint string) string {
